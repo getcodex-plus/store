@@ -1,22 +1,46 @@
 # 参与开发
 
-欢迎提交可复现的问题和范围明确的改进。先阅读 [README](README.md) 了解项目定位，再按 [开发与测试](docs/development.md) 配置本地环境。
+欢迎提交可复现的问题与范围明确的改进。页面与接口在 `src/app/`，服务端逻辑在 `src/server/`；修改 Next.js 相关代码前请先阅读 [AGENTS.md](AGENTS.md)。
+
+## 本地开发与测试
+
+按 [README 快速开始](README.md#快速开始) 启动本地环境。数据库集成测试与 E2E **必须使用独立的 `_test` 数据库**（会创建并清理临时 schema，切勿连接业务库）：
+
+```sh
+docker compose up -d db
+docker compose exec db createdb -U getgpt getgpt_test   # 仅首次
+export TEST_DATABASE_URL=postgresql://getgpt@127.0.0.1:55439/getgpt_test
+
+bun run check
+bun run test
+bun run build
+```
+
+未设置 `TEST_DATABASE_URL` 时会跳过数据库集成测试。生产构建完成后可运行 Playwright E2E：
+
+```sh
+bunx playwright install chromium
+E2E_PRODUCTION=true bun run test:e2e
+```
+
+修改文档后请运行 `scripts/ci/check-doc-consistency.sh`。演示环境不能替代真实支付与上游联调。
 
 ## 报告问题
 
-通过 [GitHub Issues](https://github.com/getcodex-plus/store/issues) 提供版本或提交、部署方式、复现步骤、预期结果和实际结果。日志及截图应去除邮箱、订单信息、账号 Session、Cookie 和服务凭证。
-
-支付或履约问题请说明所用渠道及订单状态，不要直接提交真实交易数据。安全问题使用 [安全说明](SECURITY.md) 中的私下报告方式。
+通过 [GitHub Issues](https://github.com/getcodex-plus/store/issues) 提交版本/提交 SHA、部署方式、复现步骤、预期与实际结果。日志和截图须先脱敏（去除邮箱、订单详情、Session、Cookie 与服务凭证）。安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 提交改动
 
-1. 基于当前代码创建分支，一次改动解决一个明确问题。
-2. 沿用已有中文术语与代码风格；依赖通过 Bun 和 `bun.lock` 管理。
-3. 修改 Next.js 相关代码前阅读 [AGENTS.md](AGENTS.md) 和安装包内对应版本文档。
-4. 涉及数据库时同步模型、初始化 SQL、结构契约和必要的增量更新，见 [数据库维护](docs/database.md)。
-5. 按影响范围运行类型检查和现有测试。支付、报价、退款、权限或幂等逻辑变更需验证对应业务边界；界面流程变更运行相关 E2E。
-6. 同步受影响的部署或使用文档，在 Pull Request 中说明问题、变化、验证结果及限制。
+1. 基于最新代码建分支，一次改动解决一个明确问题，沿用既有中文术语与 Bun 依赖管理（`bun.lock`）。
+2. 涉及数据库表结构时，按 [开发时改表](docs/database.md#开发时改表) 同步模型、初始化 SQL、迁移文件与结构契约。
+3. 按影响范围运行类型检查、单测与相关 E2E，并在 PR 中写明改动、验证结果及未覆盖范围。
+4. 同步受影响的文档；切勿提交 `.env`、`.data/`、生成的 Prisma Client、构建产物、备份文件或测试截图。
 
-不要提交 `.env`、`.data/`、生成的 Prisma Client、构建产物、数据库备份或测试截图。不要借功能更新改写既有部署密钥。
+除非另有声明，向本项目提交的贡献按 [Apache License 2.0](LICENSE) 第 5 条处理。
 
-除非明确另有声明，提交给本项目的贡献按 [Apache License 2.0](LICENSE) 第 5 条处理。
+## 版本发布
+
+1. 在目标提交完成上述测试检查；若含数据库变更，分别在空库验证初始化、在存量库副本验证迁移。
+2. 推送后在 **GitHub Actions → Release → Run workflow** 选择分支并填写不带 `v` 的版本号（预发布勾选 `prerelease`）。
+3. [Release 工作流](.github/workflows/release.yaml) 通过后自动创建 `v<version>` 标签与 Draft Release；补全变更说明、迁移步骤和未验证范围后在 GitHub 发布。
+4. [Docker 工作流](.github/workflows/docker.yaml) 会推送多架构镜像至 `ghcr.io/getcodex-plus/store`（仅正式版更新 `latest`）。生产部署应固定版本标签或摘要，记录摘要后按 [部署与接入](docs/deployment.md) 更新。
