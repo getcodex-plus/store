@@ -49,20 +49,12 @@ import { defaultBrandName, maxBrandNameLength } from '../branding'
 import { UserAvatar } from './UserAvatar'
 import { WithdrawalEstimate } from './WithdrawalEstimate'
 import { RefundDialog } from './RefundDialog'
-import { OrderResolutionDialog } from './OrderResolutionDialog'
-import { canResolveOrder } from '../order-resolution'
-import { defaultAicdkUrl } from '../integration-defaults'
-import { InventoryImportDialog } from './InventoryImportDialog'
-import { InventoryManager } from './InventoryManager'
-import { InventoryReleaseAction } from './InventoryReleaseAction'
-import { visibleReleaseRounds } from '../inventory-types'
-import { StockProcurement } from './StockProcurement'
 import { CouponManager } from './CouponManager'
 import { ReferralTierEditor } from './ReferralTierEditor'
 import { useBrand, useSite } from './Providers'
 import { api, channels, dateTime, money, orderStatusLabel } from '../lib'
 import { refundNeedsReview } from '../refunds'
-import { defaultPaymentLimits, roundingOptions } from '../pricing'
+import { defaultPaymentLimits } from '../pricing'
 import type {
   AdminData,
   AdminOrder,
@@ -88,10 +80,8 @@ type Data = AdminData & { integrations: IntegrationView[]; roles: Role[] }
 const pages = [
   { key: 'overview', label: '运营概览', icon: <DashboardOutlined /> },
   { key: 'orders', label: '订单管理', icon: <UnorderedListOutlined /> },
-  { key: 'products', label: '商品管理', icon: <ShoppingOutlined /> },
+  { key: 'products', label: '商品目录', icon: <ShoppingOutlined /> },
   { key: 'coupons', label: '优惠码管理', icon: <TagOutlined /> },
-  { key: 'inventory', label: '兑换码管理', icon: <DatabaseOutlined /> },
-  { key: 'batches', label: '导入批次', icon: <DatabaseOutlined /> },
   { key: 'users', label: '用户管理', icon: <TeamOutlined /> },
   { key: 'wallet', label: '用户钱包', icon: <WalletOutlined /> },
   { key: 'referral', label: '邀请与返现', icon: <GiftOutlined /> },
@@ -105,9 +95,9 @@ const pages = [
 const navigationGroups = [
   {
     key: 'commerce',
-    label: '商品与兑换',
+    label: '商品与订单',
     icon: <ShoppingOutlined />,
-    pages: ['products', 'coupons', 'inventory', 'batches', 'orders'],
+    pages: ['products', 'coupons', 'orders'],
   },
   {
     key: 'funds',
@@ -128,8 +118,6 @@ const providerNames: Record<IntegrationKind, string> = {
   gmpay: 'GMPay',
   epay_v1: '易支付 v1',
   epay_v2: '易支付 v2',
-  aicdk: 'AICDK 兑换服务',
-  'dujiao-next': 'Dujiao-Next 进货',
   smtp: 'SMTP 邮件',
   resend: 'Resend 邮件',
   sendflare: 'Sendflare 邮件',
@@ -140,8 +128,6 @@ const providerDetails: Record<IntegrationKind, { icon: string; description: stri
   gmpay: { icon: '₮', description: '加密货币收款。' },
   epay_v1: { icon: '易', description: '支付宝和微信收款。当前协议 v1（MD5）。' },
   epay_v2: { icon: '易', description: '支付宝和微信收款。当前协议 v2（RSA-SHA256）。' },
-  aicdk: { icon: 'A', description: '账号检查与充值。订单进度由 worker 主动查询。' },
-  'dujiao-next': { icon: 'D', description: '连接 getcodex.plus，按上游 SKU 采购充值码。' },
   smtp: { icon: '@', description: '发送登录验证码和订单通知。' },
   resend: { icon: '@', description: '发送登录验证码和订单通知。' },
   sendflare: { icon: '@', description: '发送登录验证码和订单通知。' },
@@ -161,8 +147,6 @@ const publicFields: Record<IntegrationKind, [string, string, string][]> = {
     ['url', '网关地址', 'https://pay.example.com'],
     ['pid', '商户 PID', '商户号'],
   ],
-  aicdk: [['url', 'AICDK 地址', defaultAicdkUrl]],
-  'dujiao-next': [['url', '上游站点地址', 'https://getcodex.plus']],
   smtp: [
     ['host', 'SMTP 主机', 'smtp.example.com'],
     ['port', 'SMTP 端口', '465'],
@@ -180,11 +164,6 @@ const secretFields: Record<IntegrationKind, [string, string][]> = {
   epay_v2: [
     ['privateKey', '商户私钥（PEM）'],
     ['publicKey', '平台公钥（PEM）'],
-  ],
-  aicdk: [['apiKey', '开放 API Key']],
-  'dujiao-next': [
-    ['apiKey', 'API Key'],
-    ['apiSecret', 'API Secret'],
   ],
   smtp: [['password', 'SMTP 密码 / 授权码']],
   resend: [['apiKey', 'Resend API Key']],
@@ -206,8 +185,6 @@ function AdminContent() {
   const [data, setData] = useState<Data | null>(null)
   const [page, setPage] = useState('overview')
   const [openGroups, setOpenGroups] = useState<string[]>(['commerce'])
-  const [refreshKey, setRefreshKey] = useState(0)
-  const [batchFilter, setBatchFilter] = useState<{ id: string; name: string } | null>(null)
   const [mobile, setMobile] = useState(false)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
@@ -218,22 +195,15 @@ function AdminContent() {
   const [busy, setBusy] = useState(false)
   const [editUser, setEditUser] = useState<User | null>(null)
   const [userForm] = Form.useForm()
-  const [editProduct, setEditProduct] = useState<Product | null>(null)
-  const [productOpen, setProductOpen] = useState(false)
-  const [stockOpen, setStockOpen] = useState(false)
   const [couponCreateSignal, setCouponCreateSignal] = useState(0)
   const [editIntegration, setEditIntegration] = useState<IntegrationKind | null>(null)
   const [withdrawal, setWithdrawal] = useState<Withdrawal | null>(null)
   const [refundOrderId, setRefundOrderId] = useState<string | null>(null)
-  const [resolutionOrderId, setResolutionOrderId] = useState<string | null>(null)
-  const [refillOrderId, setRefillOrderId] = useState<string | null>(null)
   const [roleOpen, setRoleOpen] = useState(false)
   const [roleForm] = Form.useForm()
-  const [productForm] = Form.useForm(),
-    [integrationForm] = Form.useForm(),
+  const [integrationForm] = Form.useForm(),
     [settingsForm] = Form.useForm(),
     [withdrawalForm] = Form.useForm()
-  const productCurrency = Form.useWatch('priceCurrency', productForm)
   const usdtWithdrawalEnabled = Form.useWatch(['withdrawalChannels', 'usdt'], settingsForm)
   const withdrawalResult = Form.useWatch('status', withdrawalForm)
   const epayVersion: 'epay_v1' | 'epay_v2' =
@@ -268,7 +238,6 @@ function AdminContent() {
       const result = await api<Data>(`/admin?${params}`)
       if (version !== requestVersion.current) return
       setData(result)
-      setRefreshKey((value) => value + 1)
       setError('')
     } catch (e) {
       if (version === requestVersion.current) setError((e as Error).message)
@@ -339,23 +308,6 @@ function AdminContent() {
       setBusy(false)
     }
   }
-  function openProduct(product?: Product) {
-    setEditProduct(product || null)
-    productForm.resetFields()
-    productForm.setFieldsValue({
-      enabled: true,
-      featured: false,
-      upgrade: false,
-      plan: 'plus',
-      pricingMode: 'fixed',
-      ...product,
-      priceYuan: (product?.price ?? 100) / 100,
-      priceCurrency: product?.priceCurrency ?? 'CNY',
-      roundingStep: product?.roundingStep ?? 100,
-      featureText: product?.features.join('\n') ?? '',
-    })
-    setProductOpen(true)
-  }
   function openIntegration(provider: IntegrationKind) {
     const shared =
       editIntegration?.startsWith('epay_') && provider.startsWith('epay_')
@@ -365,23 +317,14 @@ function AdminContent() {
     const current = data?.integrations.find((i) => i.provider === provider)
     integrationForm.setFieldsValue({
       enabled: current?.enabled ?? false,
-      public:
-        provider === 'aicdk'
-          ? { url: current?.public.url || defaultAicdkUrl }
-          : (current?.public ??
-            shared ??
-            (provider === 'dujiao-next' ? { url: 'https://getcodex.plus' } : {})),
+      public: current?.public ?? shared ?? {},
       secrets: {},
     })
     setEditIntegration(provider)
   }
   const can = (permission: string) => site?.user?.permissions.includes(permission) ?? false
   const allowedPages = pages.filter(
-    (p) =>
-      p.key === 'overview' ||
-      can(
-        `${['inventory', 'batches'].includes(p.key) ? 'products' : p.key === 'risk' ? 'audit' : p.key}:read`,
-      ),
+    (p) => p.key === 'overview' || can(`${p.key === 'risk' ? 'audit' : p.key}:read`),
   )
   const activeGroup = navigationGroups.find((group) => group.pages.includes(page))
   const navigate = useCallback((key: string) => {
@@ -397,11 +340,7 @@ function AdminContent() {
     const restore = () => {
       const key = window.location.hash.slice(1)
       const target = pages.find((item) => item.key === key)
-      const resource = ['inventory', 'batches'].includes(key)
-        ? 'products'
-        : key === 'risk'
-          ? 'audit'
-          : key
+      const resource = key === 'risk' ? 'audit' : key
       const permitted = key === 'overview' || site?.user?.permissions.includes(`${resource}:read`)
       setPage(target && permitted ? key : 'overview')
       setSearch('')
@@ -445,10 +384,7 @@ function AdminContent() {
         openKeys={openGroups}
         onOpenChange={setOpenGroups}
         items={menuItems}
-        onClick={(e) => {
-          setBatchFilter(null)
-          navigate(e.key)
-        }}
+        onClick={(event) => navigate(event.key)}
       />
       <div className="admin-sidebar-footer">
         <Link href="/">
@@ -496,17 +432,18 @@ function AdminContent() {
     setSearch(value)
     setListPage(1)
   }
-  const canManageRelease = can('orders:write')
-  const canStartRelease = canManageRelease && !!data?.settings.manualInventoryRelease
   const orderColumns = [
     {
       title: '订单',
       width: 210,
       dataIndex: 'productName',
-      render: (_: unknown, o: Order) => (
+      render: (_: unknown, o: AdminOrder) => (
         <div>
           <strong>{o.productName}</strong>
           <div className="tiny muted mono admin-record-id">{o.id}</div>
+          {o.upstreamOrderId && (
+            <div className="tiny muted wrap-anywhere">Misebako 订单：{o.upstreamOrderId}</div>
+          )}
         </div>
       ),
     },
@@ -550,16 +487,7 @@ function AdminContent() {
       dataIndex: 'status',
       render: (_: Order['status'], order: AdminOrder) => {
         const status = orderStatusLabel(order)
-        return (
-          <Space orientation="vertical" size={4}>
-            <Tag color={status.color}>{status.text}</Tag>
-            {order.fulfillmentResolution && (
-              <Tag color={order.fulfillmentResolution.conflict ? 'error' : 'default'}>
-                {order.fulfillmentResolution.conflict ? '结果冲突待核对' : '人工确认'}
-              </Tag>
-            )}
-          </Space>
-        )
+        return <Tag color={status.color}>{status.text}</Tag>
       },
     },
     { title: '创建时间', dataIndex: 'createdAt', width: 130, render: dateTime },
@@ -575,50 +503,20 @@ function AdminContent() {
             </Button>
           ) : !can('orders:write') ? (
             <span className="muted">只读</span>
-          ) : o.status === 'processing' &&
-            ['awaiting_procurement', 'procurement_review'].includes(o.fulfillmentStatus ?? '') ? (
-            o.fulfillmentStatus === 'procurement_review' &&
-            can('products:write') &&
-            can('integrations:read') &&
-            can('integrations:write') ? (
-              <Button type="link" onClick={() => mutate('procurement/resync', { id: o.id })}>
-                核对原采购单
-              </Button>
-            ) : (
-              <span className="muted">见商品管理的采购记录</span>
-            )
-          ) : o.status === 'processing' ? (
-            <Button type="link" onClick={() => mutate('orders/retry', { id: o.id })}>
-              重新同步
+          ) : o.status === 'processing' && o.kind === 'purchase' ? (
+            <Button
+              type="link"
+              disabled={busy}
+              onClick={() => mutate('orders/retry', { id: o.id })}
+            >
+              {o.fulfillmentStatus === 'review' ? '重试原单同步' : '重新同步'}
             </Button>
           ) : o.status === 'failed' && o.kind === 'purchase' ? (
             <Button type="link" onClick={() => setRefundOrderId(o.id)}>
               {o.refund ? (refundNeedsReview(o.refund) ? '核实退款' : '查看退款进度') : '处理退款'}
             </Button>
-          ) : !o.fulfillmentResolution && !canResolveOrder(o) ? (
+          ) : (
             <span className="muted">—</span>
-          ) : null}
-          {(o.fulfillmentResolution || (can('orders:write') && canResolveOrder(o))) && (
-            <Button type="link" onClick={() => setResolutionOrderId(o.id)}>
-              {o.fulfillmentResolution ? '处理记录' : '人工处理'}
-            </Button>
-          )}
-          {!!o.refillCount && (
-            <Button type="link" onClick={() => setRefillOrderId(o.id)}>
-              补充记录（{o.refillCount}）
-            </Button>
-          )}
-          {visibleReleaseRounds(o.inventoryReleaseRounds, canStartRelease).map(
-            (entry, _, rounds) => (
-              <InventoryReleaseAction
-                key={entry.round}
-                orderId={o.id}
-                entry={entry}
-                canManage={canManageRelease}
-                showRound={rounds.length > 1 || entry.round > 0}
-                onRefresh={load}
-              />
-            ),
           )}
         </Space>
       ),
@@ -626,55 +524,6 @@ function AdminContent() {
   ]
   return (
     <div className="admin-shell">
-      {refillOrderId && (
-        <Modal open title="原单免费补充记录" footer={null} onCancel={() => setRefillOrderId(null)}>
-          <p>订单号：{refillOrderId}</p>
-          {data?.orders
-            .find((order) => order.id === refillOrderId)
-            ?.refillHistory?.map((entry, index) => (
-              <div className="refund-record" key={entry.requestId}>
-                <strong>
-                  第 {index + 1} 次免费补充 · {dateTime(entry.createdAt)}
-                </strong>
-                <p>
-                  上一笔兑换：
-                  {entry.outcome === 'not_submitted'
-                    ? '未提交'
-                    : entry.outcome === 'cancelled'
-                      ? '已取消'
-                      : '已失败'}
-                  {entry.redemptionId && `（${entry.redemptionId}）`}
-                </p>
-                <p>
-                  原卡：
-                  {entry.disposition === 'held'
-                    ? '本轮未将旧码回库，释放情况见订单卡密记录'
-                    : entry.disposition === 'returned'
-                      ? '已核实可用，退回库存'
-                      : '已核实可用，继续用于本单'}
-                  （{entry.inventoryId}）
-                </p>
-                {entry.resolution && (
-                  <p className="refund-note">
-                    原人工结论：{entry.resolution.actor} · {entry.resolution.note}
-                  </p>
-                )}
-              </div>
-            ))}
-        </Modal>
-      )}
-      {resolutionOrderId && data?.orders.find((order) => order.id === resolutionOrderId) && (
-        <OrderResolutionDialog
-          key={resolutionOrderId}
-          order={data.orders.find((order) => order.id === resolutionOrderId)!}
-          canWrite={can('orders:write')}
-          onClose={() => setResolutionOrderId(null)}
-          onRefresh={async () => {
-            await load()
-            await refresh()
-          }}
-        />
-      )}
       {refundOrderId &&
         data?.orders.some(
           (order) => order.id === refundOrderId && ['failed', 'refunded'].includes(order.status),
@@ -682,8 +531,6 @@ function AdminContent() {
           <RefundDialog
             key={refundOrderId}
             order={data.orders.find((order) => order.id === refundOrderId)!}
-            canStartRelease={canStartRelease}
-            canManageRelease={canManageRelease}
             onClose={() => setRefundOrderId(null)}
             onRefresh={async () => {
               await load()
@@ -741,24 +588,19 @@ function AdminContent() {
                   ? '看看网站的经营情况，以及需要处理的事情。'
                   : page === 'coupons'
                     ? '管理立减与折扣优惠码、推广员专属券、名额锁与分享链接。'
-                    : page === 'batches'
-                      ? '各批次独立启用或停用，可同时供货；已有订单保留原库存关系。'
-                      : page === 'inventory'
-                        ? '按商品和批次管理兑换码；已占用或已使用的码保留原订单关系。'
-                        : page === 'integrations'
-                          ? '集中管理收款渠道、兑换服务和邮件服务。'
-                          : '管理记录与配置，所有关键操作均保留审计记录。'}
+                    : page === 'products'
+                      ? site.mode === 'demo'
+                        ? '当前为本地演示目录，不会向 Misebako 下单。'
+                        : '本站只展示已选的 Misebako 商品。请在 Misebako 修改商品、定价和上架状态。'
+                      : page === 'integrations'
+                        ? '管理收款渠道、邮件服务和人机验证。'
+                        : '管理记录与配置，所有关键操作均保留审计记录。'}
               </p>
             </div>
             <Space>
               <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>
                 刷新
               </Button>
-              {page === 'products' && can('products:write') && (
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => openProduct()}>
-                  新增商品
-                </Button>
-              )}
               {page === 'coupons' && can('coupons:write') && (
                 <Button
                   type="primary"
@@ -766,11 +608,6 @@ function AdminContent() {
                   onClick={() => setCouponCreateSignal((v) => v + 1)}
                 >
                   新增优惠码
-                </Button>
-              )}
-              {['inventory', 'batches'].includes(page) && can('products:write') && (
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => setStockOpen(true)}>
-                  导入兑换库存
                 </Button>
               )}
             </Space>
@@ -1017,119 +854,66 @@ function AdminContent() {
                 />
               )}
               {page === 'products' && (
-                <>
-                  <Card
-                    title="套餐目录"
-                    extra={
-                      <Space>
-                        <Button
-                          disabled={!can('products:write')}
-                          icon={<DatabaseOutlined />}
-                          onClick={() => {
-                            setStockOpen(true)
-                          }}
-                        >
-                          导入兑换库存
-                        </Button>
-                      </Space>
-                    }
-                  >
+                <Card
+                  title={site.mode === 'demo' ? '本地演示目录' : 'Misebako 商品目录'}
+                  extra={<Tag>只读</Tag>}
+                >
+                  {data.catalogUnavailable ? (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      title="商品目录暂不可用"
+                      description="请检查 Misebako 连接和允许上架的 SKU 配置，然后刷新。本次未展示本地缓存价格。"
+                    />
+                  ) : (
                     <Table<Product>
                       rowKey="id"
                       dataSource={data.products}
-                      scroll={{ x: 820 }}
+                      scroll={{ x: 680 }}
                       pagination={false}
+                      locale={{ emptyText: '当前没有可展示的商品' }}
                       columns={[
                         {
-                          title: '商品',
+                          title: '商品 / SKU',
                           dataIndex: 'name',
-                          render: (_, p) => (
+                          render: (_, product) => (
                             <div>
-                              <strong>{p.name}</strong>
-                              <div className="tiny muted">{p.subtitle}</div>
+                              <strong>{product.name}</strong>
+                              <div className="tiny muted mono wrap-anywhere">{product.id}</div>
                             </div>
                           ),
                         },
                         {
-                          title: '定价',
-                          dataIndex: 'price',
-                          render: (_: number, p: Product) =>
-                            p.priceCurrency === 'USD'
-                              ? `$${(p.price / 100).toFixed(2)} · 自动换算人民币`
-                              : money(p.price),
+                          title: '服务类型',
+                          dataIndex: 'upgrade',
+                          render: (upgrade: boolean) => (upgrade ? '订阅升级' : '账号直充'),
                         },
                         {
-                          title: '可用库存',
-                          key: 'stock',
-                          render: (_, p) =>
-                            data.inventory.find((i) => i.productId === p.id)?.available || 0,
-                        },
-                        {
-                          title: '供货批次',
-                          key: 'supply',
-                          render: (_, p) => (
-                            <div>
-                              <span>{p.enabledBatchCount ?? 0} 个已启用</span>
-                              <Button type="link" onClick={() => navigate('batches')}>
-                                管理批次
-                              </Button>
-                            </div>
-                          ),
+                          title: '目录价格（原币）',
+                          key: 'price',
+                          render: (_, product) =>
+                            product.pricingMode === 'input'
+                              ? `按账号报价 · ${product.priceCurrency}`
+                              : product.priceStatus === 'pending' || product.price <= 0
+                                ? `暂无有效报价 · ${product.priceCurrency}`
+                                : `${product.priceCurrency} ${(product.price / 100).toFixed(2)}`,
                         },
                         {
                           title: '状态',
-                          dataIndex: 'enabled',
-                          render: (v: boolean) => (
-                            <Tag color={v ? 'success' : 'default'}>{v ? '已上架' : '已下架'}</Tag>
-                          ),
-                        },
-                        {
-                          title: '操作',
-                          key: 'action',
-                          render: (_, p) => (
-                            <Button
-                              disabled={!can('products:write')}
-                              type="link"
-                              onClick={() => openProduct(p)}
-                            >
-                              编辑商品
-                            </Button>
-                          ),
+                          key: 'availability',
+                          render: (_, product) =>
+                            !product.enabled ? (
+                              <Tag>已下架</Tag>
+                            ) : product.priceStatus === 'pending' ? (
+                              <Tag color="warning">暂不可售</Tag>
+                            ) : (
+                              <Tag color="success">已上架</Tag>
+                            ),
                         },
                       ]}
                     />
-                  </Card>
-                  <p className="tiny muted">
-                    价格按人民币分存储。每笔订单保存购买时的价格与返现规则，后续修改不影响已有订单。
-                  </p>
-                  {can('integrations:read') && (
-                    <StockProcurement
-                      products={data.products}
-                      demo={site?.mode === 'demo'}
-                      canWrite={can('products:write') && can('integrations:write')}
-                    />
                   )}
-                </>
-              )}
-              {(page === 'inventory' || page === 'batches') && (
-                <InventoryManager
-                  key={page}
-                  view={page}
-                  products={data.products}
-                  canWrite={can('products:write')}
-                  refreshKey={refreshKey}
-                  canStartRelease={canStartRelease}
-                  canManageRelease={canManageRelease}
-                  batchFilter={batchFilter}
-                  onBatchFilter={(batch) => {
-                    setBatchFilter(batch)
-                    if (batch) navigate('inventory')
-                  }}
-                  onChanged={async () => {
-                    await load()
-                    await refresh()
-                  }}
-                />
+                </Card>
               )}
               {page === 'users' && (
                 <Card>
@@ -1485,15 +1269,6 @@ function AdminContent() {
                       extra="用于页头、页脚、浏览器图标和分享卡片。请选择 PNG 图片，建议 180 × 180 像素，最大 64 KB。"
                     >
                       <BrandLogoField disabled={!can('settings:write')} />
-                    </Form.Item>
-                    <h3>订单库存</h3>
-                    <Form.Item
-                      name="manualInventoryRelease"
-                      label="允许手动释放订单卡密"
-                      valuePropName="checked"
-                      extra="开启后，管理员可在退款完成后手动置换卡密。退款不会自动回库；关闭开关不影响查看记录或核对已发起的请求。"
-                    >
-                      <Switch />
                     </Form.Item>
                     <h3>邀请返现</h3>
                     <p className="muted">
@@ -1998,110 +1773,6 @@ function AdminContent() {
           </Button>
         </Form>
       </Modal>
-      <Modal
-        forceRender
-        title={editProduct ? '编辑商品' : '新增商品'}
-        open={productOpen}
-        onCancel={() => setProductOpen(false)}
-        footer={null}
-        width={620}
-      >
-        <Form
-          form={productForm}
-          layout="vertical"
-          onFinish={(values) => {
-            const { priceYuan, featureText, ...rest } = values
-            void mutate(
-              'products',
-              {
-                ...rest,
-                price: Math.round(priceYuan * 100),
-                features: featureText
-                  .split('\n')
-                  .map((s: string) => s.trim())
-                  .filter(Boolean),
-              },
-              () => setProductOpen(false),
-            )
-          }}
-        >
-          <div className="form-two">
-            <Form.Item
-              name="id"
-              label="商品标识"
-              rules={[{ required: true, pattern: /^[a-z\d_-]+$/ }]}
-            >
-              <Input disabled={!!editProduct} placeholder="plus-monthly" />
-            </Form.Item>
-            <Form.Item name="name" label="商品名称" rules={[{ required: true }]}>
-              <Input />
-            </Form.Item>
-          </div>
-          <Form.Item name="subtitle" label="简短介绍" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="description" label="详情说明" rules={[{ required: true }]}>
-            <Input.TextArea rows={2} />
-          </Form.Item>
-          <div className="form-two">
-            <Form.Item
-              name="priceYuan"
-              label={productCurrency === 'USD' ? '固定售价（美元）' : '固定售价（元）'}
-              rules={[{ required: true }]}
-            >
-              <InputNumber min={0.01} max={1000000} precision={2} style={{ width: '100%' }} />
-            </Form.Item>
-            <Form.Item name="priceCurrency" label="基础售价币种" rules={[{ required: true }]}>
-              <Select
-                options={[
-                  { value: 'CNY', label: '人民币（固定售价）' },
-                  { value: 'USD', label: '美元（自动换算人民币）' },
-                ]}
-              />
-            </Form.Item>
-            {productCurrency === 'USD' && (
-              <Form.Item name="roundingStep" label="人民币售价取整" rules={[{ required: true }]}>
-                <Select options={roundingOptions} />
-              </Form.Item>
-            )}
-            <Form.Item name="plan" label="兑换目标套餐" rules={[{ required: true }]}>
-              <Select
-                options={[
-                  { value: 'go', label: 'Go（仅充值）' },
-                  { value: 'plus', label: 'Plus' },
-                  { value: 'pro5', label: 'Pro 100' },
-                  { value: 'pro20', label: 'Pro 200' },
-                  { value: 'promax', label: 'Pro 500' },
-                ]}
-              />
-            </Form.Item>
-          </div>
-          <Form.Item name="featureText" label="套餐说明（每行一条）" rules={[{ required: true }]}>
-            <Input.TextArea rows={3} />
-          </Form.Item>
-          <div className="form-three">
-            <Form.Item name="enabled" label="上架" valuePropName="checked">
-              <Switch />
-            </Form.Item>
-            <Form.Item name="featured" label="首页推荐" valuePropName="checked">
-              <Switch />
-            </Form.Item>
-          </div>
-          <Button type="primary" htmlType="submit" loading={busy} block>
-            保存商品
-          </Button>
-        </Form>
-      </Modal>
-      {stockOpen && (
-        <InventoryImportDialog
-          products={data?.products ?? []}
-          onClose={() => setStockOpen(false)}
-          onSaved={async () => {
-            await load()
-            await refresh()
-          }}
-        />
-      )}
       <Modal
         forceRender
         title={

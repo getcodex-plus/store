@@ -1615,169 +1615,25 @@ svg {
 .admin-navigation-drawer .ant-menu-sub {
   background: transparent !important;
 }
-.inventory-toolbar,
-.inventory-bulk-actions,
-.inventory-status-summary {
+.coupon-toolbar,
+.coupon-status-summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
   margin-block-end: 24px;
 }
-.inventory-toolbar {
+.coupon-toolbar {
   justify-content: space-between;
 }
-.inventory-product-filter {
-  min-width: 180px;
-}
-.inventory-status-filter {
-  min-width: 130px;
-}
-.inventory-search {
-  max-width: 300px;
-}
-.inventory-status-summary {
+.coupon-status-summary {
   gap: 24px;
   color: var(--muted);
 }
-.inventory-status-summary strong {
+.coupon-status-summary strong {
   margin-inline-start: 6px;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
-}
-.inventory-import-form {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  padding-block-start: 16px;
-}
-.inventory-import-form .ant-form-item {
-  margin-block-end: 0;
-}
-.inventory-import-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-}
-.inventory-import-source {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.inventory-import-source .ant-segmented {
-  padding: 4px;
-}
-.inventory-import-source .ant-segmented-item-label {
-  min-height: 36px;
-  line-height: 36px;
-}
-.inventory-import-enabled {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.inventory-import-enabled > label {
-  font-size: var(--text-ui);
-}
-.inventory-import-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  padding-block-start: 20px;
-  border-block-start: 1px solid var(--line);
-}
-@media (max-width: 560px) {
-  .inventory-import-fields {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.inventory-file-import .ant-upload-drag {
-  border-color: var(--line);
-  background: var(--surface-subtle);
-  transition:
-    border-color 150ms cubic-bezier(0.2, 0, 0, 1),
-    background-color 150ms cubic-bezier(0.2, 0, 0, 1);
-}
-.inventory-file-import .ant-upload-drag:not(.ant-upload-disabled):hover {
-  border-color: var(--focus);
-  background: var(--surface-hover);
-}
-.inventory-file-dropzone .ant-upload-drag-container {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
-}
-.inventory-file-dropzone .ant-upload-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
-  border-radius: 8px;
-}
-.inventory-upload-icon {
-  font-size: 24px;
-  margin-block-end: 4px;
-  color: var(--muted);
-}
-.inventory-file-card {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 16px;
-  background: var(--surface-subtle);
-}
-.inventory-file-icon {
-  font-size: 26px;
-  color: var(--muted);
-}
-.inventory-file-details {
-  display: flex;
-  flex: 1 1 180px;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-.inventory-file-details strong {
-  overflow-wrap: anywhere;
-}
-.inventory-file-size {
-  margin-inline-start: 12px;
-  white-space: nowrap;
-}
-.inventory-file-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-inline-start: auto;
-}
-.inventory-file-action {
-  transition: scale 150ms cubic-bezier(0.2, 0, 0, 1);
-}
-.inventory-file-action:not(:disabled):active {
-  scale: 0.96;
-}
-.inventory-file-hint {
-  margin-block: 8px 0;
-}
-.inventory-file-import .ant-alert {
-  margin-block-start: 12px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .inventory-file-import .ant-upload-drag,
-  .inventory-file-action {
-    transition: none;
-  }
-  .inventory-file-action:not(:disabled):active {
-    scale: 1;
-  }
-}
-.inventory-note {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 .admin-topbar > div:first-child {
   min-width: 0;
@@ -1786,12 +1642,11 @@ svg {
   flex-wrap: wrap;
 }
 @media (max-width: 580px) {
-  .inventory-toolbar > .ant-space,
-  .inventory-search {
+  .coupon-toolbar > .ant-space {
     width: 100%;
     max-width: none;
   }
-  .inventory-status-summary {
+  .coupon-status-summary {
     gap: 12px 20px;
   }
   .admin-heading > .ant-space {
@@ -2716,25 +2571,6 @@ svg {
   gap: 16px;
 }
 
-.pro-tier-selector {
-  display: inline-flex;
-  margin-inline-start: auto;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 0;
-}
-.pro-tier-selector .ant-radio-button-wrapper {
-  padding-inline: 8px;
-  font-size: var(--text-caption);
-  min-height: 42px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.plan-card-top:has(.pro-tier-selector) {
-  gap: 12px;
-  flex-wrap: wrap;
-}
 .catalog-links {
   display: flex;
   flex-wrap: wrap;
@@ -3044,10 +2880,4 @@ svg {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-/* Procurement rows that need a human (state=review) must be impossible to miss:
-   the operator has to reconcile them before the upstream charge is forgotten. */
-.procurement-review-row > td {
-  background: #fffbe6;
 }

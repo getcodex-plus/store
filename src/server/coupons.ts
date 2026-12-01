@@ -16,9 +16,11 @@ import type {
   Product,
   User,
 } from '../types'
-import { ApiError } from './config'
+import { ApiError, demo } from './config'
+import { products } from './catalog'
+import { snapshotSchema } from './quotes'
 import { hash, id } from './crypto'
-import { couponView, jsonInput, quoteView } from './data'
+import { couponView, jsonInput } from './data'
 import { advisoryLock, databaseNow, lockRow } from './database-sql'
 import { db, Prisma, transaction, type DbClient } from './db'
 import { riskDigest } from './risk'
@@ -95,22 +97,6 @@ export async function releaseExpiredCouponOrders(couponId?: string) {
         await refundLockedOrderBalance(client, order.userId, order.balanceAmount, order.id)
       }
       await client.order.update({ where: { id: order.id }, data: { status: 'cancelled' } })
-      if (order.quoteId) {
-        await client.inventory.updateMany({
-          where: {
-            status: 'reserved',
-            quotes: {
-              some: { id: order.quoteId },
-              none: { order: { status: { not: 'cancelled' } } },
-            },
-          },
-          data: { status: 'available', reservedUntil: null },
-        })
-        await client.quote.updateMany({
-          where: { id: order.quoteId },
-          data: { preflightToken: null },
-        })
-      }
       await client.couponRedemption.updateMany({
         where: { id: item.id, status: 'reserved' },
         data: { status: 'released', expiresAt: null, updatedAt: currentNow },
@@ -183,7 +169,7 @@ export async function previewCoupon(
       },
     },
   })
-  if (!record || !record.enabled || record.scopeMode === 'upgrade_only') {
+  if (!record || !record.enabled) {
     return { valid: false, code, reason: '优惠码不存在或已停用', items: {} }
   }
   await releaseExpiredCouponOrders(record.id)
@@ -247,7 +233,7 @@ export async function previewCoupon(
       productId: product.id,
       ...evaluateCouponPrice(coupon, {
         product,
-        listAmount: product.price,
+        listAmount: product.pricingMode === 'input' ? 0 : product.price,
       }),
     }
   }
@@ -257,13 +243,11 @@ export async function previewCoupon(
     const storedQuote = await db.quote.findFirst({
       where: { id: rawInput.quoteId, browserDigest: browser },
     })
-    if (storedQuote && storedQuote.expiresAt.getTime() > now.getTime()) {
-      const quote = quoteView(storedQuote)
+    if (storedQuote?.status === 'ready' && storedQuote.expiresAt.getTime() > now.getTime()) {
+      const quote = storedQuote
       const targetProduct =
         catalog.find((p) => p.id === quote.productId) ??
-        (await db.product.findFirst({
-          where: { id: quote.productId, enabled: true, upgrade: false },
-        }))
+        (demo && (await db.product.findFirst({ where: { id: quote.productId, enabled: true } })))
       if (targetProduct) {
         const { buyerKey, contactKey } = buyerHashes(user?.email ?? quote.email, quote.email)
         let blockedReason = ''
@@ -312,6 +296,7 @@ export async function previewCoupon(
           const evaluated = evaluateCouponPrice(coupon, {
             product: { id: targetProduct.id, upgrade: targetProduct.upgrade },
             listAmount: quote.amount,
+            costFloor: snapshotSchema.safeParse(quote.pricingSnapshot).data?.costFloor,
           })
           quotePreview = {
             quoteId: quote.id,
@@ -358,6 +343,7 @@ export interface CouponValidationContext {
   targetEmail: string
   product: Pick<Product, 'id' | 'upgrade'>
   listAmount: number
+  costFloor?: number
 }
 
 async function assertCouponEligible(client: DbClient, code: string, ctx: CouponValidationContext) {
@@ -433,6 +419,7 @@ async function assertCouponEligible(client: DbClient, code: string, ctx: CouponV
   const evaluated = evaluateCouponPrice(coupon, {
     product: ctx.product,
     listAmount: ctx.listAmount,
+    costFloor: ctx.costFloor,
   })
   if (!evaluated.eligible || evaluated.discountAmount <= 0) {
     throw new ApiError(409, evaluated.reason || '当前订单不满足此优惠码的使用条件')
@@ -671,8 +658,13 @@ export async function saveAdminCoupon(
   }
   const input = parsed.data
   const uniqueProductIds = input.scopeMode === 'products' ? [...new Set(input.productIds)] : []
+  if (uniqueProductIds.length && !demo) {
+    const available = new Set((await products(true)).map((item) => item.id))
+    if (uniqueProductIds.some((id) => !available.has(id)))
+      throw new ApiError(400, '所选适用套餐中包含未上架的商品')
+  }
   return transaction(async (client) => {
-    if (uniqueProductIds.length > 0) {
+    if (demo && uniqueProductIds.length > 0) {
       const foundProducts = await client.product.count({
         where: { id: { in: uniqueProductIds } },
       })

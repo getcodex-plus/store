@@ -5,7 +5,6 @@ import {
   Alert,
   Button,
   Card,
-  Checkbox,
   Descriptions,
   Input,
   QRCode,
@@ -17,73 +16,27 @@ import {
 } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSite } from './Providers'
-import { api, ApiRequestError, channels, dateTime, money, orderStatusLabel } from '../lib'
+import {
+  api,
+  ApiRequestError,
+  channels,
+  dateTime,
+  money,
+  normalizeDemoSession,
+  orderStatusLabel,
+  parseSession,
+} from '../lib'
 import type { Order } from '../types'
+
+function paymentDeadline(order: Order | null) {
+  return order?.status === 'unpaid' && order.paymentExpiresAt
+    ? Date.parse(order.paymentExpiresAt)
+    : null
+}
+
 export function OrderPage({ id }: { id: string }) {
   const { data } = useSite()
   return <OrderContent key={`${id}:${data?.user?.id ?? 'guest'}`} id={id} />
-}
-
-function RefillForm({ order, reload }: { order: Order; reload: () => Promise<void> }) {
-  const [session, setSession] = useState('')
-  const [confirmed, setConfirmed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  async function submit() {
-    if (busy || !confirmed || !session.trim()) return
-    setBusy(true)
-    setError('')
-    try {
-      await api(`/orders/${order.id}/refill`, {
-        round: order.refillCount ?? 0,
-        confirmedNotReceived: confirmed,
-        session,
-      })
-      setSession('')
-    } catch (failure) {
-      setError((failure as Error).message)
-    } finally {
-      await reload()
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="mt-24">
-      <p>
-        如果 {order.email}{' '}
-        没有到账，可以在这笔订单上免费补充，无需再付款。如果不想继续，请联系支持办理退款。
-      </p>
-      <label className="session-recovery-label" htmlFor="refill-session">
-        原充值账号的最新会话信息（Session）
-      </label>
-      <Input.TextArea
-        id="refill-session"
-        rows={6}
-        autoComplete="off"
-        disabled={busy}
-        value={session}
-        onChange={(event) => setSession(event.target.value)}
-      />
-      <p>
-        <Checkbox
-          checked={confirmed}
-          disabled={busy}
-          onChange={(event) => setConfirmed(event.target.checked)}
-        >
-          我已核对原账号，确认本单未到账，选择免费补充
-        </Checkbox>
-      </p>
-      {error && <Alert type="error" showIcon title={error} />}
-      <Button
-        type="primary"
-        loading={busy}
-        disabled={!confirmed || !session.trim()}
-        onClick={submit}
-      >
-        在原订单免费补充
-      </Button>
-    </div>
-  )
 }
 
 function OrderContent({ id }: { id: string }) {
@@ -92,22 +45,38 @@ function OrderContent({ id }: { id: string }) {
   const [order, setOrder] = useState<Order | null>(null)
   const [error, setError] = useState('')
   const [payment, setPayment] = useState<{ demo?: boolean; paymentUrl?: string } | null>(null)
+  const [paymentRequested, setPaymentRequested] = useState(false)
+  const [clock, setClock] = useState(Date.now)
   const [busy, setBusy] = useState(false)
   const [session, setSession] = useState('')
+  const [optionalUpdateOpen, setOptionalUpdateOpen] = useState(false)
   const requestVersion = useRef(0)
+  const latestOrder = useRef<Order | null>(null)
+  const deadline = paymentDeadline(order)
+  const expired = deadline !== null && !(deadline > clock)
+  const canCancel =
+    !paymentRequested && !order?.paymentAttempted && (!expired || order?.paymentAttempted === false)
   const load = useCallback(async () => {
     const version = ++requestVersion.current
     try {
       const latest = await api<Order>(`/orders/${id}`)
       if (version !== requestVersion.current) return
+      latestOrder.current = latest
       setOrder(latest)
-      if (latest.status !== 'unpaid') setPayment(null)
+      const currentTime = Date.now()
+      setClock(currentTime)
+      const boundary = paymentDeadline(latest)
+      if (latest.status !== 'unpaid' || (boundary !== null && !(boundary > currentTime)))
+        setPayment(null)
       setError('')
+      return latest
     } catch (e) {
       if (version !== requestVersion.current) return
       if (e instanceof ApiRequestError && [401, 403, 404].includes(e.status)) {
+        latestOrder.current = null
         setOrder(null)
         setPayment(null)
+        setPaymentRequested(false)
         setSession('')
       }
       setError((e as Error).message)
@@ -126,26 +95,60 @@ function OrderContent({ id }: { id: string }) {
       active = false
       clearTimeout(timer)
       requestVersion.current++
+      latestOrder.current = null
     }
   }, [data, load])
+  useEffect(() => {
+    if (deadline === null) return
+    const update = () => {
+      const currentTime = Date.now()
+      setClock(currentTime)
+      if (!(deadline > currentTime)) setPayment(null)
+    }
+    update()
+    const timer = deadline > Date.now() ? setTimeout(update, deadline - Date.now()) : undefined
+    document.addEventListener('visibilitychange', update)
+    window.addEventListener('pageshow', update)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', update)
+      window.removeEventListener('pageshow', update)
+    }
+  }, [deadline])
+  function paymentClosed() {
+    const current = latestOrder.current
+    if (!current || current.status !== 'unpaid') return true
+    const end = paymentDeadline(current)
+    if (end === null || end > Date.now()) return false
+    setClock(Date.now())
+    setPayment(null)
+    return true
+  }
   async function pay() {
+    if (busy || paymentClosed()) return
+    setPaymentRequested(true)
     setBusy(true)
     try {
       const result = await api<{ paid?: boolean; demo?: boolean; paymentUrl?: string }>(
         `/orders/${id}/pay`,
         {},
       )
+      if (!latestOrder.current) return
       if (result.paid) {
         setPayment(null)
         await load()
-      } else setPayment(result)
+      } else if (!paymentClosed()) setPayment(result)
     } catch (e) {
+      if (!latestOrder.current) return
       message.error((e as Error).message)
+      const current = await load()
+      if (current?.paymentAttempted === false) setPaymentRequested(false)
     } finally {
       setBusy(false)
     }
   }
   async function demoPay() {
+    if (busy || paymentClosed()) return
     setBusy(true)
     try {
       await api(`/orders/${id}/demo-pay`, {})
@@ -158,18 +161,26 @@ function OrderContent({ id }: { id: string }) {
     }
   }
   async function resume() {
+    if (!data || !order || busy) return
     setBusy(true)
     try {
-      await api(`/orders/${id}/session`, { session })
+      if (parseSession(session).user.email.toLowerCase() !== order.email.toLowerCase())
+        throw new Error('请填写原充值账号的最新信息，不要更换账号')
+      await api(`/orders/${id}/session`, {
+        session: data.mode === 'demo' ? normalizeDemoSession(session) : session,
+      })
       setSession('')
+      setOptionalUpdateOpen(false)
       await load()
     } catch (e) {
       message.error((e as Error).message)
+      if (e instanceof ApiRequestError && e.status === 409) await load()
     } finally {
       setBusy(false)
     }
   }
   async function cancel() {
+    if (busy || !canCancel) return
     setBusy(true)
     try {
       await api(`/orders/${id}/cancel`, {})
@@ -178,6 +189,7 @@ function OrderContent({ id }: { id: string }) {
       message.success('订单已取消，抵扣余额已退回')
     } catch (e) {
       message.error((e as Error).message)
+      await load()
     } finally {
       setBusy(false)
     }
@@ -200,29 +212,15 @@ function OrderContent({ id }: { id: string }) {
       </main>
     )
   const st = orderStatusLabel(order)
-  const redemptionConflict = order.fulfillmentStatus === 'redemption_conflict'
+  const needsReview = order.fulfillmentStatus === 'review'
   const originalRefund = order.refund?.destination === 'original'
   const refundPending = order.refund && order.refund.status !== 'completed'
   const titles = {
     cancelled: '订单已取消，抵扣余额已退回。',
-    unpaid:
-      order.fulfillmentStatus === 'awaiting_procurement'
-        ? '付款后将为本单采购兑换码。'
-        : '订单已准备好，完成付款即可继续。',
-    processing: redemptionConflict
-      ? '兑换结果需要人工核对。'
-      : order.fulfillmentStatus === 'awaiting_procurement'
-        ? '已收到付款，正在等待本单的兑换码。'
-        : order.fulfillmentStatus === 'procurement_review'
-          ? '供货结果待核对，请保留原单并联系支持，无需再次付款。'
-          : order.refillCount
-            ? '正在原订单免费补充，无需再付款。'
-            : '已收到付款，正在为你充值。',
+    unpaid: expired ? '本次报价的支付期限已过。' : '订单已准备好，完成付款即可继续。',
+    processing: needsReview ? '交付结果需要核对。' : '已收到付款，正在为你充值。',
     completed: order.kind === 'topup' ? '充值余额已到账。' : '充值完成，开始使用吧。',
-    needs_session:
-      order.fulfillmentStatus === 'procured'
-        ? '兑换码已就绪，请提交原账号的会话信息开始充值。'
-        : '需要更新账号信息，继续原订单。',
+    needs_session: '需要更新账号信息，继续原订单。',
     failed: '这笔订单需要进一步处理。',
     refunded: originalRefund ? '已退回原支付方式。' : '订单金额已退回本站钱包。',
   }
@@ -293,12 +291,9 @@ function OrderContent({ id }: { id: string }) {
                       ? '等待更新账号'
                       : order.kind === 'topup'
                         ? '余额入账'
-                        : order.fulfillmentStatus === 'awaiting_procurement' ||
-                            order.fulfillmentStatus === 'procurement_review'
-                          ? '等待供货'
-                          : redemptionConflict
-                            ? '等待人工核对'
-                            : '正在充值',
+                        : needsReview
+                          ? '等待核对'
+                          : '正在充值',
                 },
                 { title: '完成' },
               ]}
@@ -319,7 +314,29 @@ function OrderContent({ id }: { id: string }) {
                   订单总价 {money(order.amount)}，已抵扣余额 {money(order.balanceAmount)}
                 </p>
               )}
-              {!payment ? (
+              {deadline !== null && Number.isFinite(deadline) && !expired && (
+                <p className="muted">
+                  支付截止时间（本地时间）：
+                  <time dateTime={order.paymentExpiresAt}>
+                    {new Date(deadline).toLocaleString('zh-CN', { hour12: false })}
+                  </time>
+                </p>
+              )}
+              {expired ? (
+                <>
+                  <Alert
+                    type="warning"
+                    showIcon
+                    title="请勿使用此前的支付码或链接"
+                    description={
+                      canCancel
+                        ? '尚未发起渠道支付。请先取消此订单，再重新询价；已抵扣余额会退回钱包。'
+                        : '渠道支付可能已经发起，请保留原订单核对结果，不要重复付款或重新下单。如已付款，渠道确认后会更新状态。'
+                    }
+                  />
+                  <Button onClick={load}>刷新付款状态</Button>
+                </>
+              ) : !payment ? (
                 <Button type="primary" size="large" onClick={pay} loading={busy}>
                   获取支付信息
                 </Button>
@@ -340,6 +357,9 @@ function OrderContent({ id }: { id: string }) {
                       href={safeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(event) => {
+                        if (paymentClosed()) event.preventDefault()
+                      }}
                     >
                       打开支付页面 ↗
                     </a>
@@ -349,28 +369,76 @@ function OrderContent({ id }: { id: string }) {
                   </Button>
                 </>
               )}
-              <Popconfirm
-                title="取消订单并退回已抵扣余额？"
-                description="仅未发起渠道支付的订单可取消。"
-                okText="取消订单"
-                cancelText="保留订单"
-                onConfirm={cancel}
-              >
-                <Button type="text" disabled={busy}>
-                  取消订单
-                </Button>
-              </Popconfirm>
-              <p className="tiny muted">
-                发起渠道支付后，如支付失败或状态不明，请联系支持核对，避免重复付款。
-              </p>
+              {canCancel && (
+                <Popconfirm
+                  title="取消订单并退回已抵扣余额？"
+                  description="仅未发起渠道支付的订单可取消。"
+                  okText="取消订单"
+                  cancelText="保留订单"
+                  onConfirm={cancel}
+                >
+                  <Button type="text" disabled={busy}>
+                    取消订单
+                  </Button>
+                </Popconfirm>
+              )}
+              {!expired && (
+                <p className="tiny muted">
+                  发起渠道支付后，如支付失败或状态不明，请联系支持核对，避免重复付款。
+                </p>
+              )}
             </div>
           )}
-          {order.status === 'processing' && (
-            <Result
-              status="info"
-              title="充值处理中"
-              subTitle="此页面会自动刷新。无需再次付款，也可以稍后在订单列表查看。"
-            />
+          {order.status === 'processing' && !needsReview && (
+            <>
+              <Result
+                status="info"
+                title="充值处理中"
+                subTitle="此页面会自动刷新。无需再次付款，也可以稍后在订单列表查看。"
+                extra={
+                  order.fulfillmentStatus === 'input_update' ? (
+                    <Button
+                      onClick={() => setOptionalUpdateOpen((open) => !open)}
+                      aria-expanded={optionalUpdateOpen}
+                      disabled={busy}
+                    >
+                      {optionalUpdateOpen ? '收起账号信息更新' : '更新账号会话信息（可选）'}
+                    </Button>
+                  ) : undefined
+                }
+              />
+              {order.fulfillmentStatus === 'input_update' && optionalUpdateOpen && (
+                <div className="mt-24">
+                  <Alert
+                    type="info"
+                    showIcon
+                    title={`如需更换 ${order.email} 的会话信息，可在此提交`}
+                    description="订单仍在处理中，无需重新付款。仅在需要替换原账号的新 Session 时提交。"
+                  />
+                  <label className="session-recovery-label" htmlFor="order-session">
+                    账号会话信息（Session）
+                  </label>
+                  <Input.TextArea
+                    id="order-session"
+                    rows={6}
+                    value={session}
+                    onChange={(e) => setSession(e.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="在此粘贴该账号最新的完整会话 JSON"
+                  />
+                  <Button
+                    type="primary"
+                    disabled={!data || !session.trim()}
+                    onClick={resume}
+                    loading={busy}
+                    className="mt-24"
+                  >
+                    提交新的账号信息
+                  </Button>
+                </div>
+              )}
+            </>
           )}
           {order.status === 'completed' && (
             <Result
@@ -402,34 +470,33 @@ function OrderContent({ id }: { id: string }) {
                 placeholder="在此粘贴该账号最新的完整会话 JSON"
               />
               <p className="tiny muted mt-20">
-                请使用原充值账号的信息，无需重新付款。
+                {data?.mode === 'demo'
+                  ? '演示环境请使用原账号的示例 Session，不要粘贴真实登录凭证。'
+                  : '请使用原充值账号的信息，无需重新付款。'}
                 <Link href="/guide" target="_blank">
                   查看账号信息获取说明 ↗
                 </Link>
               </p>
-              <Button type="primary" onClick={resume} loading={busy} className="mt-24">
+              <Button
+                type="primary"
+                disabled={!data || !session.trim()}
+                onClick={resume}
+                loading={busy}
+                className="mt-24"
+              >
                 更新账号信息并继续
               </Button>
             </div>
           )}
-          {order.status === 'processing' &&
-            ['requires_action', 'uncertain', 'redemption_conflict'].includes(
-              order.fulfillmentStatus || '',
-            ) && (
-              <Alert
-                className="mt-24"
-                type="warning"
-                showIcon
-                title={
-                  order.fulfillmentStatus === 'redemption_conflict'
-                    ? '本次充值需要人工核对'
-                    : order.fulfillmentStatus === 'requires_action'
-                      ? '本次充值需要进一步处理'
-                      : '正在核对本次充值结果'
-                }
-                description="请保留原订单并联系支持，不要重复下单或付款。"
-              />
-            )}
+          {order.status === 'processing' && needsReview && (
+            <Alert
+              className="mt-24"
+              type="warning"
+              showIcon
+              title="尚未确认交付结果"
+              description="请保留原订单并联系支持，不要重复下单或付款。"
+            />
+          )}
           {['failed', 'refunded', 'cancelled'].includes(order.status) && (
             <Result
               status={order.status === 'refunded' ? 'success' : refundPending ? 'info' : 'warning'}
@@ -439,14 +506,21 @@ function OrderContent({ id }: { id: string }) {
                   ? originalRefund
                     ? '请核对原支付账户及站内钱包的退款记录。'
                     : '退款已入账，可在本站钱包查看。'
-                  : order.canRefill
-                    ? '可核对原订单后继续充值，也可联系支持退款。'
+                  : order.status === 'cancelled'
+                    ? '已取消的订单不能继续支付。'
                     : '请保留原订单号，联系支持核对处理结果。'
               }
+              extra={
+                order.status === 'cancelled' && order.kind === 'purchase' && order.productId ? (
+                  <Link
+                    className="primary-link"
+                    href={`/checkout?product=${encodeURIComponent(order.productId)}`}
+                  >
+                    重新询价
+                  </Link>
+                ) : undefined
+              }
             />
-          )}
-          {order.status === 'failed' && order.canRefill && !order.refund && (
-            <RefillForm key={order.refillCount} order={order} reload={load} />
           )}
         </Card>
         <Card title="订单详情">
@@ -456,15 +530,6 @@ function OrderContent({ id }: { id: string }) {
               { key: 'p', label: '服务', children: order.productName },
               { key: 'e', label: '充值账号', children: order.email },
               { key: 'contact', label: '联系邮箱', children: order.contactEmail },
-              ...(order.refillCount
-                ? [
-                    {
-                      key: 'refills',
-                      label: '免费补充',
-                      children: `${order.refillCount} 次，未额外收费`,
-                    },
-                  ]
-                : []),
               ...((order.discountAmount ?? 0) > 0
                 ? [
                     {

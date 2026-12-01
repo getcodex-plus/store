@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation'
 import { products } from '../../../server/services'
 import { pageMetadata, siteOrigin } from '../../../seo'
 import { siteBrand } from '../../../server/site-settings'
-import { planBuyingAdvice, refundSummary } from '../../../product-copy'
+import { refundSummary } from '../../../product-copy'
 import { Support } from '../../../components/Support'
 import { JsonLd } from '../../../components/JsonLd'
 import { FunnelView } from '../../../components/FunnelView'
@@ -17,17 +17,16 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   const product = await getProduct(id)
   if (!product) notFound()
   return pageMetadata(
-    `${product.name}｜充值价格与服务说明`,
+    `${product.name}｜${product.upgrade ? '升级报价' : '价格'}与服务说明`,
     `${product.description} 查看购买条件、账号验证与退款方式，确认后再付款。`,
-    `/plans/${id}`,
+    `/plans/${encodeURIComponent(id)}`,
   )
 }
 export default async function Plan({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const [product, brand] = await Promise.all([getProduct(id), siteBrand()])
   if (!product) notFound()
-  const url = `${siteOrigin()}/plans/${id}`
-  const advice = planBuyingAdvice[product.plan]
+  const url = `${siteOrigin()}/plans/${encodeURIComponent(id)}`
   return (
     <main className="container prose-page">
       <FunnelView event="plan_view" productId={id} />
@@ -49,7 +48,9 @@ export default async function Plan({ params }: { params: Promise<{ id: string }>
           description: product.description,
           url,
           provider: { '@type': 'Organization', name: brand.name, url: siteOrigin() },
-          ...(product.priceStatus !== 'pending'
+          ...(product.priceStatus !== 'pending' &&
+          product.pricingMode === 'fixed' &&
+          !product.upgrade
             ? {
                 offers: {
                   '@type': 'Offer',
@@ -66,33 +67,29 @@ export default async function Plan({ params }: { params: Promise<{ id: string }>
         {' / '}
         <span aria-current="page">{product.name}</span>
       </nav>
-      <div className="eyebrow mt-32">MONTHLY PLAN</div>
-      <h1>{product.name}充值：价格与服务说明</h1>
+      <div className="eyebrow mt-32">{product.upgrade ? '订阅升级' : '账号直充'}</div>
+      <h1>{product.name}</h1>
       <p className="lead">{product.description}</p>
       <PlanPrice product={product} variant="detail" />
       <p>
         本站按订单一次性收款，不会自动从你的支付账户续扣。ChatGPT
         账号中的订阅续费设置，请在对应账号中确认。
       </p>
-      <h2>套餐说明</h2>
-      <ul>
-        {product.features.map((f) => (
-          <li key={f}>{f}</li>
-        ))}
-      </ul>
-      {advice && (
+      {product.features.length > 0 && (
         <>
-          <h2>{product.name} 适合谁？</h2>
-          <p>{advice.audience}</p>
-          <p>{advice.consideration}</p>
-          <p>
-            <Link href="/compare">比较 ChatGPT Go、Plus 与 Pro 的套餐内容和价格 →</Link>
-          </p>
+          <h2>套餐说明</h2>
+          <ul>
+            {product.features.map((feature) => (
+              <li key={feature}>{feature}</li>
+            ))}
+          </ul>
         </>
       )}
-      <h2>本次费用与订阅期限如何确认？</h2>
+      <h2>本次费用如何确认？</h2>
       <p>
-        页面金额为本站该商品的每月充值价格，付款前仍需检查账号适用性并核对订单金额。价格更新中时，请等待可用价格后再确认购买。
+        {product.pricingMode === 'input' || product.upgrade
+          ? '先填写商品要求的账号信息，再核对返回的金额与有效期。报价过期或更换账号后，请重新询价。'
+          : '页面展示当前商品的价格，付款前还需核对账号适用性与本次订单金额。'}
       </p>
       <p>
         订阅期限与交付内容以本商品说明和付款前确认的信息为准。如说明中未明确期限，或你已有订阅但不确定如何处理，
@@ -113,9 +110,11 @@ export default async function Plan({ params }: { params: Promise<{ id: string }>
       <p>{refundSummary}</p>
       <p>需要更新账号信息时，继续原订单，不要再次付款。</p>
       <div className="catalog-links">
-        <Link href={`/checkout?product=${id}`} className="primary-link">
-          确认账号与价格 →
-        </Link>
+        {product.priceStatus !== 'pending' && (
+          <Link href={`/checkout?product=${encodeURIComponent(id)}`} className="primary-link">
+            {product.upgrade ? '查看升级报价' : '确认账号与价格'} →
+          </Link>
+        )}
         <Link href="/guide">阅读购买指南</Link>
         <Link href="/help/payment">查看到账与退款说明</Link>
       </div>

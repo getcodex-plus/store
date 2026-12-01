@@ -8,7 +8,6 @@ export const permissions = [
   'orders:read',
   'orders:write',
   'products:read',
-  'products:write',
   'coupons:read',
   'coupons:write',
   'users:read',

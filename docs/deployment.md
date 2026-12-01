@@ -9,6 +9,7 @@
 - 设置 `APP_MODE=live`、`ADMIN_EMAIL` 和 `APP_URL`。`APP_URL` 是本站可从公网访问的 HTTPS 地址，支付网关需要回调到这个域名。
 - 分别运行 `openssl rand -hex 32` 生成独立的 `ENCRYPTION_KEY` 和 `BETTER_AUTH_SECRET`。用 `bunx @serenity-kit/opaque@0.9.0 create-server-setup` 生成 `OPAQUE_SERVER_KEY`。密钥与数据库分开备份，升级时保持原值。
 - 内置数据库需要 `POSTGRES_PASSWORD`，并应移除示例中的开发用 `DATABASE_URL`。使用外部数据库则填写可从容器访问的完整连接串。
+- 按 [Misebako 接入说明](orders-and-services.md#接入-misebako) 在美元结算的上游主站发布商品；在本站配置 `MISEBAKO_ORIGIN`、`MISEBAKO_API_KEY`、`MISEBAKO_DIRECT_SKUS` 和可选 `MISEBAKO_UPGRADE_SKUS`。Web、Worker 共用这组配置；不要使用 `NEXT_PUBLIC_` 变量传递密钥。
 
 ## 从源码首次启动
 
@@ -45,7 +46,7 @@ docker compose -f compose.prod.yaml up -d web worker
 ## 开放购买前
 
 1. 配置 HTTPS 网关，只让网关访问 Web 端口。网关须将 `X-Forwarded-For` **覆盖**为单个客户端 IP。
-2. 在「网站设置」填写站名和支持邮箱，在「支付与服务」配置上游、支付和邮件。核对[套餐售价与 SKU 映射](inventory-batches.md)后，再启用对应渠道。
+2. 在「网站设置」填写站名和支持邮箱，在「支付与服务」配置支付和邮件。核对上游已发布的直充及升级 SKU，确认本站 Worker 已取得有效的 USD/CNY 汇率，并用获授权的测试账号取得升级报价；核对人民币金额和有效期后，再启用收款渠道。
 3. 确认支付回调可达、服务器时钟同步、Worker 能处理订单。用目标环境验证支付、交付和邮件；`/robots.txt` 健康检查只证明 Web 可响应。
 
 后续更新、备份和异常订单处理见[运维手册](ops-runbook.md)。

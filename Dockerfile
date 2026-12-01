@@ -32,7 +32,7 @@ RUN bun run build && rm -rf /app/.next/cache
 
 FROM base AS runner
 LABEL org.opencontainers.image.title="GetCodex Plus Store" \
-    org.opencontainers.image.description="Self-hosted ChatGPT recharge storefront with Dujiao-Next procurement and AICDK fulfillment" \
+    org.opencontainers.image.description="Self-hosted storefront for Misebako direct purchases and subscription upgrades" \
     org.opencontainers.image.source="https://github.com/getcodex-plus/store"
 
 ENV NODE_ENV=production

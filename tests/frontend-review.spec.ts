@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { demoSession } from '../src/lib'
 import type { Bootstrap, Order } from '../src/types'
 
 async function login(page: Page, email: string) {
@@ -79,6 +80,213 @@ test('checkout locks the submitted account and clears a quote when the product c
   await expect(page.getByRole('heading', { name: '确认充值账号', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /确认订单/ })).toHaveCount(0)
   await expect(page.getByRole('checkbox', { name: /我确认有权使用该账号/ })).not.toBeChecked()
+})
+
+test('a variable-quantity offer waits for its account quote before a buyer can pay', async ({
+  page,
+}) => {
+  const bootstrap = (await (await page.request.get('/api/bootstrap')).json()) as Bootstrap
+  const product = {
+    ...bootstrap.products[0],
+    id: 'credits:Variable',
+    name: 'Codex 额度',
+    upgrade: false,
+    price: 0,
+    pricingMode: 'input',
+    quoteFields: [
+      { key: 'session', label: '账号信息', type: 'credential' },
+      {
+        key: 'codex_credits_quantity',
+        label: '额度数量',
+        type: 'integer_step',
+        min: 250,
+        max: 250000,
+        step: 250,
+      },
+    ],
+  } satisfies Bootstrap['products'][number]
+  await page.route('**/api/bootstrap', (route) =>
+    route.fulfill({ json: { ...bootstrap, products: [product] } }),
+  )
+  const pending = {
+    id: 'q_test_variable',
+    productId: product.id,
+    email: 'demo@example.com',
+    status: 'pending',
+    amount: 0,
+    expiresAt: new Date(Date.now() + 300000).toISOString(),
+  }
+  const submissions: unknown[] = []
+  await page.route('**/api/quotes', (route) => {
+    submissions.push(route.request().postDataJSON())
+    return route.fulfill({ json: pending })
+  })
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(`**/api/quotes/${pending.id}`, async (route) => {
+    await ready
+    await route.fulfill({
+      json: { ...pending, status: 'ready', amount: 2456, eligibilitySummary: '可充值 500 点额度' },
+    })
+  })
+  await page.goto(`/checkout?product=${encodeURIComponent(product.id)}`)
+  const confirm = page.getByRole('button', { name: /确认订单/ })
+  const verifyPrice = page.getByRole('button', { name: '验证账号并确认价格' })
+  await expect(page.locator('.summary-price')).toHaveText('按账号报价')
+  await page.getByLabel('联系邮箱', { exact: true }).fill('credits@example.com')
+  await page.getByLabel('额度数量').fill('251')
+  await page.getByRole('checkbox', { name: /我确认有权使用该账号/ }).check()
+  await verifyPrice.click()
+  await expect(page.getByText('额度数量应为 250 至 250000 之间的整数，每次递增 250')).toBeVisible()
+  expect(submissions).toHaveLength(0)
+  await page.getByLabel('额度数量').fill('500')
+  await verifyPrice.click()
+  await expect(page.getByText('正在获取账号报价', { exact: true })).toBeVisible()
+  await expect(confirm).toHaveCount(0)
+  await expect(page.locator('.summary-price')).toHaveText('按账号报价')
+  expect(submissions).toEqual([
+    expect.objectContaining({
+      productId: product.id,
+      session: demoSession(),
+      inputs: { codex_credits_quantity: '500' },
+    }),
+  ])
+  release()
+  await expect(page.getByText('可充值 500 点额度', { exact: true })).toBeVisible()
+  await expect(confirm).toBeEnabled()
+  await expect(page.locator('.checkout-total')).toContainText('¥24.56')
+  await page.route('**/api/orders', (route) => route.fulfill({ json: { id: 'o_test_variable' } }))
+  const orderRequest = page.waitForRequest('**/api/orders')
+  await confirm.click()
+  const order = (await orderRequest).postDataJSON()
+  expect(order.quoteId).toBe(pending.id)
+  for (const key of ['session', 'inputs', 'amount']) expect(order).not.toHaveProperty(key)
+})
+
+test('optional billing_name can be left blank, validated locally, or corrected on upstream decline', async ({
+  page,
+}) => {
+  const bootstrap = (await (await page.request.get('/api/bootstrap')).json()) as Bootstrap
+  const product = {
+    ...bootstrap.products[0],
+    id: 'direct:plus',
+    name: 'ChatGPT Plus',
+    upgrade: false,
+    quoteFields: [
+      { key: 'session', label: 'ChatGPT Session', type: 'credential', control: 'textarea' },
+      {
+        key: 'billing_name',
+        label: '账单姓名',
+        type: 'text',
+        description: '留空则使用默认值。',
+        maxLength: 64,
+        optional: true,
+      },
+    ],
+  } satisfies Bootstrap['products'][number]
+  await page.route('**/api/bootstrap', (route) =>
+    route.fulfill({ json: { ...bootstrap, products: [product] } }),
+  )
+  const submissions: unknown[] = []
+  let declineBillingName = false
+  await page.route('**/api/quotes', (route) => {
+    const body = route.request().postDataJSON()
+    submissions.push(body)
+    return route.fulfill({
+      json: {
+        id: 'q_test_billing_name',
+        productId: product.id,
+        email: 'demo@example.com',
+        status: 'pending',
+        amount: 0,
+        expiresAt: new Date(Date.now() + 300000).toISOString(),
+      },
+    })
+  })
+  await page.route('**/api/quotes/q_test_billing_name', (route) =>
+    declineBillingName
+      ? route.fulfill({
+          status: 409,
+          json: {
+            error:
+              '账单姓名格式不正确：最多 64 个字符，至少包含一个字母或汉字，可使用空格、句点、连字符或撇号，也可留空',
+            code: 'quote_billing_name_invalid',
+            fieldKey: 'billing_name',
+          },
+        })
+      : route.fulfill({
+          json: {
+            id: 'q_test_billing_name',
+            productId: product.id,
+            email: 'demo@example.com',
+            status: 'ready',
+            amount: 12900,
+            expiresAt: new Date(Date.now() + 300000).toISOString(),
+          },
+        }),
+  )
+  await page.goto(`/checkout?product=${encodeURIComponent(product.id)}`)
+  const billingInput = page.getByLabel('账单姓名（选填）')
+  const verify = page.getByRole('button', { name: '验证账号并确认价格' })
+  await page.getByLabel('联系邮箱', { exact: true }).fill('billing@example.com')
+  await page.getByRole('checkbox', { name: /我确认有权使用该账号/ }).check()
+
+  // Invalid billing_name is caught before sending a quote request
+  await billingInput.fill('12345')
+  await verify.click()
+  await expect(billingInput).toBeFocused()
+  expect(submissions).toHaveLength(0)
+
+  // Blank billing_name is allowed and omitted from inputs
+  await billingInput.fill('   ')
+  await verify.click()
+  await expect(page.getByRole('heading', { name: '核对订单，选择支付方式' })).toBeVisible()
+  expect(submissions[0]).toMatchObject({ inputs: {} })
+
+  // Upstream quote_billing_name_invalid focuses billing_name and preserves non-credential input
+  await page.getByRole('button', { name: '更换' }).click()
+  declineBillingName = true
+  await page.getByLabel('账号会话信息', { exact: true }).fill(demoSession())
+  await billingInput.fill('Jane Doe')
+  await page.getByRole('checkbox', { name: /我确认有权使用该账号/ }).check()
+  await verify.click()
+  await expect(billingInput).toBeFocused()
+  await expect(billingInput).toHaveValue('Jane Doe')
+  expect(submissions[1]).toMatchObject({ inputs: { billing_name: 'Jane Doe' } })
+})
+
+test('a declined account quote returns to verification without retaining credentials', async ({
+  page,
+}) => {
+  await page.route('**/api/quotes', (route) =>
+    route.fulfill({
+      json: {
+        id: 'q_test_declined',
+        status: 'pending',
+        productId: 'plus',
+        email: 'demo@example.com',
+        amount: 0,
+        expiresAt: new Date(Date.now() + 300000).toISOString(),
+      },
+    }),
+  )
+  await page.route('**/api/quotes/q_test_declined', (route) =>
+    route.fulfill({
+      status: 409,
+      json: { error: '该账号暂不能购买所选服务，请核对账号或选择其他套餐' },
+    }),
+  )
+  await page.goto('/checkout?product=plus')
+  await page.getByLabel('联系邮箱', { exact: true }).fill('declined@example.com')
+  const consent = page.getByRole('checkbox', { name: /我确认有权使用该账号/ })
+  await consent.check()
+  await page.getByRole('button', { name: '验证账号并确认价格' }).click()
+  await expect(page.getByText('该账号暂不能购买所选服务，请核对账号或选择其他套餐')).toBeVisible()
+  await expect(page.getByLabel('账号会话信息', { exact: true })).toHaveValue('')
+  await expect(consent).not.toBeChecked()
+  await expect(page.getByRole('button', { name: /确认订单/ })).toHaveCount(0)
 })
 
 test('account filters recover and mobile order actions stay reachable', async ({ page }) => {
@@ -218,23 +426,18 @@ test('security load errors can be retried and wallet follows enabled payment cha
   await expect(page.getByRole('heading', { name: '已收到付款，正在为你充值。' })).toBeVisible()
 })
 
-test('a buyer explicitly requests a free refill on the same order, not another checkout', async ({
-  page,
-}) => {
-  const orderId = 'o_review_refill'
-  let round = 0
+test('a buyer renews a requested credential on the original paid order', async ({ page }) => {
+  const orderId = 'o_review_credential'
   let calls = 0
-  const session = JSON.stringify({ user: { email: 'refill@example.com' } })
+  const session = demoSession('account@example.com')
   await page.route(`**/api/orders/${orderId}`, (route) =>
     route.fulfill({
       json: {
         id: orderId,
         kind: 'purchase',
-        status: round ? 'processing' : 'failed',
-        refillCount: round,
-        canRefill: round === 0,
+        status: calls ? 'processing' : 'needs_session',
         productName: 'ChatGPT Plus',
-        email: 'refill@example.com',
+        email: 'account@example.com',
         contactEmail: 'contact@example.com',
         amount: 12900,
         externalAmount: 12900,
@@ -244,29 +447,62 @@ test('a buyer explicitly requests a free refill on the same order, not another c
       },
     }),
   )
-  await page.route(`**/api/orders/${orderId}/refill`, async (route) => {
-    expect(route.request().postDataJSON()).toEqual({
-      round: 0,
-      confirmedNotReceived: true,
-      session,
-    })
+  await page.route(`**/api/orders/${orderId}/session`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ session })
     calls++
-    round++
     await route.fulfill({ json: { accepted: true } })
   })
   await page.goto(`/orders/${orderId}`)
-  const submit = page.getByRole('button', { name: '在原订单免费补充' })
+  const submit = page.getByRole('button', { name: '更新账号信息并继续' })
   await expect(submit).toBeDisabled()
-  await page.getByLabel('原充值账号的最新会话信息（Session）').fill(session)
-  await expect(submit).toBeDisabled()
-  await page.getByRole('checkbox', { name: /确认本单未到账/ }).check()
+  await page.getByLabel('账号会话信息（Session）').fill(demoSession('different@example.com'))
   await submit.click()
-  await expect(
-    page.getByRole('heading', { name: '正在原订单免费补充，无需再付款。' }),
-  ).toBeVisible()
-  await expect(page.getByText('1 次，未额外收费')).toBeVisible()
+  await expect(page.getByText('请填写原充值账号的最新信息，不要更换账号')).toBeVisible()
+  expect(calls).toBe(0)
+  await page.getByLabel('账号会话信息（Session）').fill(session)
+  await submit.click()
+  await expect(page.getByRole('heading', { name: '已收到付款，正在为你充值。' })).toBeVisible()
   await expect(submit).toHaveCount(0)
   await expect(page).toHaveURL(new RegExp(`/orders/${orderId}$`))
+  expect(calls).toBe(1)
+})
+
+test('a buyer can optionally replace the session while a direct order is still processing', async ({
+  page,
+}) => {
+  const orderId = 'o_review_optional_update'
+  let calls = 0
+  const session = demoSession('account@example.com')
+  await page.route(`**/api/orders/${orderId}`, (route) =>
+    route.fulfill({
+      json: {
+        id: orderId,
+        kind: 'purchase',
+        status: 'processing',
+        fulfillmentStatus: calls ? 'pending' : 'input_update',
+        productName: 'ChatGPT Plus',
+        email: 'account@example.com',
+        contactEmail: 'contact@example.com',
+        amount: 12900,
+        externalAmount: 12900,
+        balanceAmount: 0,
+        channel: 'wechat',
+        createdAt: new Date().toISOString(),
+      },
+    }),
+  )
+  await page.route(`**/api/orders/${orderId}/session`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ session })
+    calls++
+    await route.fulfill({ json: { resumed: true } })
+  })
+  await page.goto(`/orders/${orderId}`)
+  const toggle = page.getByRole('button', { name: '更新账号会话信息（可选）' })
+  await expect(toggle).toBeVisible()
+  await toggle.click()
+  await page.getByLabel('账号会话信息（Session）').fill(session)
+  await page.getByRole('button', { name: '提交新的账号信息' }).click()
+  await expect(toggle).toHaveCount(0)
   expect(calls).toBe(1)
 })
 
@@ -349,6 +585,7 @@ test('public and signed-in frontend pages fit narrow and desktop viewports', asy
   for (const path of [
     '/',
     '/compare',
+    '/upgrade',
     '/guide',
     '/plans/plus',
     '/help/payment',

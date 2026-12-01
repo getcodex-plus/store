@@ -103,7 +103,10 @@ test('SSR storefront, responsive layout, wallet topup and balance purchase', asy
     '/checkout?product=plus',
   )
   await expect(page.locator('.entry-price')).toContainText('¥135.00')
-  await expect(page.getByRole('link', { name: /已有订阅，想升级/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '查看订阅升级 →' })).toHaveAttribute(
+    'href',
+    '/upgrade',
+  )
   for (const width of [320, 375, 768, 1440]) {
     await page.setViewportSize({ width, height: 812 })
     expect(
@@ -141,37 +144,21 @@ test('SSR storefront, responsive layout, wallet topup and balance purchase', asy
 })
 test('all recharge tiers and partial wallet payment are visible to buyers', async ({ page }) => {
   await page.goto('/')
-  for (const name of ['ChatGPT Go', 'ChatGPT Plus', 'ChatGPT Pro']) {
-    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
-  }
-  const pro = page
-    .locator('.plan-card')
-    .filter({ has: page.getByRole('heading', { name: 'ChatGPT Pro', exact: true }) })
-  await expect(page.locator('.plan-card')).toHaveCount(3)
-  for (const [tier, product, price] of [
-    ['100', 'pro100', '¥678.00'],
-    ['200', 'pro200', '¥1,210.00'],
-    ['500', 'pro500', '¥3,260.00'],
-  ]) {
-    await pro.getByTitle(`ChatGPT Pro ${tier}`, { exact: true }).click()
-    await expect(pro.getByRole('radio', { name: `Pro ${tier}`, exact: true })).toBeChecked()
-    await expect(pro.locator('.price')).toContainText(price)
-    await expect(pro.locator('.plan-official-price')).toHaveCount(0)
-    await expect(pro.locator('.plan-price-saving')).toHaveCount(0)
-    await expect(pro.getByRole('link', { name: '选择此套餐' })).toHaveAttribute(
+  const catalog = (await (await page.request.get('/api/bootstrap')).json()).products
+  await expect(page.locator('.plan-card')).toHaveCount(catalog.length)
+  for (const product of catalog) {
+    const card = page
+      .locator('.plan-card')
+      .filter({ has: page.getByRole('heading', { name: product.name, exact: true }) })
+    await expect(card.getByRole('link', { name: /了解套餐详情/ })).toHaveAttribute(
       'href',
-      `/checkout?product=${product}`,
+      `/plans/${product.id}`,
     )
-    await expect(pro.getByRole('link', { name: /了解套餐详情/ })).toHaveAttribute(
-      'href',
-      `/plans/${product}`,
-    )
+    if (product.upgrade) await expect(card.locator('.price')).toContainText('按账号报价')
   }
   await page.setViewportSize({ width: 375, height: 812 })
-  await pro.getByTitle('ChatGPT Pro 200', { exact: true }).click()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-  await page.screenshot({ path: 'test-results/pro-card-mobile.png', fullPage: true })
-  await pro.getByRole('link', { name: '选择此套餐' }).click()
+  await page.locator('a[href="/checkout?product=pro200"]').last().click()
   await expect(page).toHaveURL(/product=pro200/)
   await expect(page.locator('.order-summary h2')).toHaveText('ChatGPT Pro 200')
   await page.setViewportSize({ width: 1440, height: 1000 })
@@ -205,10 +192,10 @@ test('all recharge tiers and partial wallet payment are visible to buyers', asyn
   await page.getByRole('button', { name: '模拟付款成功' }).click()
   await expect(page.getByRole('heading', { name: '充值完成，开始使用吧。' })).toBeVisible()
   await page.goto('/')
-  await expect(page.getByRole('link', { name: /查看我的升级报价/ })).toHaveCount(0)
   const publicData = await (await page.request.get('/api/bootstrap')).json()
-  expect(publicData.settings.upgradePricing).toBeUndefined()
-  expect(publicData.products.every((product: { upgrade: boolean }) => !product.upgrade)).toBe(true)
+  expect(publicData.products).toContainEqual(
+    expect.objectContaining({ upgrade: true, pricingMode: 'input' }),
+  )
 })
 test('guest referral is credited before signup and channel limits save and reject invalid orders', async ({
   browser,
@@ -311,287 +298,23 @@ test('guest referral is credited before signup and channel limits save and rejec
     await admin.close()
   }
 })
-test('admin sets fixed base prices and cached currency conversion but cannot sell upgrades', async ({
-  page,
-}) => {
-  await page.goto('/')
-  await login(page, 'admin@example.com')
-  const original = await (await page.request.get('/api/admin')).json()
-  const product = original.products.find((p: { id: string }) => p.id === 'go')
-  const headers = { 'X-GetGPT-Request': '1', Origin: testOrigin }
-  try {
-    await page.goto('/admin')
-    await openAdminPage(page, '商品管理')
-    const row = page.getByRole('row').filter({ hasText: 'ChatGPT Go' })
-    await row.getByRole('button', { name: '编辑商品' }).click()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog.getByLabel('定价方式')).toHaveCount(0)
-    await expect(dialog.getByLabel('成本加价（%）')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: '请求刷新价格' })).toHaveCount(0)
-    await dialog.getByLabel('固定售价（元）').fill('49.37')
-    await dialog.getByRole('button', { name: '保存商品' }).click()
-    await expect(dialog).toBeHidden()
-    const fixed = await (
-      await page.request.post('/api/quotes', {
-        headers,
-        data: { productId: 'go', session: demoSession('rounding@example.com') },
-      })
-    ).json()
-    expect(fixed.amount).toBe(4937)
-    const catalog = await (await page.request.get('/api/bootstrap')).json()
-    const publicProduct = catalog.products.find((p: { id: string }) => p.id === 'go')
-    expect(publicProduct.price).toBe(4937)
-    expect(publicProduct.pricingMode).toBe('fixed')
-    expect(publicProduct.pricing).toBeUndefined()
-    expect(await (await page.request.get('/')).text()).toContain('¥49.37')
-    expect(await (await page.request.get('/plans/go')).text()).toContain('¥49.37')
-    const invalidDynamic = await page.request.post('/api/admin/products', {
-      headers,
-      data: { ...product, pricingMode: 'markup' },
-    })
-    expect(invalidDynamic.status()).toBe(400)
-
-    const fx = (await (await page.request.get('/api/admin')).json()).exchangeRate
-    expect(fx.available).toBe(true)
-    await row.getByRole('button', { name: '编辑商品' }).click()
-    await dialog.getByLabel('基础售价币种').click()
-    await page.getByText('美元（自动换算人民币）', { exact: true }).last().click()
-    await dialog.getByLabel('固定售价（美元）').fill('20')
-    await dialog.getByLabel('人民币售价取整').click()
-    await page.getByText('向上取整到元', { exact: true }).last().click()
-    await dialog.getByRole('button', { name: '保存商品' }).click()
-    await expect(dialog).toBeHidden()
-    const converted = Math.ceil(20 * fx.rate) * 100
-    const usdQuote = await (
-      await page.request.post('/api/quotes', {
-        headers,
-        data: { productId: 'go', session: demoSession('rounding@example.com') },
-      })
-    ).json()
-    expect(usdQuote.amount).toBe(converted)
-    const usdCatalog = await (await page.request.get('/api/bootstrap')).json()
-    expect(usdCatalog.products.find((p: { id: string }) => p.id === 'go').price).toBe(converted)
-    // Converted product prices remain visible without an official-price comparison.
-    await page.goto('/')
-    const expensiveGo = page
-      .locator('.plan-card')
-      .filter({ has: page.getByRole('heading', { name: 'ChatGPT Go', exact: true }) })
-    await expect(expensiveGo.locator('.price')).toContainText((converted / 100).toFixed(2))
-    await expect(expensiveGo.locator('.plan-price-comparison')).toHaveCount(0)
-    await page.goto('/checkout?product=go')
-    await expect(page.locator('.summary-price')).toContainText((converted / 100).toFixed(2))
-    await page.goto('/admin')
-    await openAdminPage(page, '网站设置')
-    await expect(page.getByRole('button', { name: '请求刷新汇率' })).toBeVisible()
-    await expect(page.getByLabel('升级汇率来源')).toHaveCount(0)
-    const upgrade = await page.request.post('/api/quotes', {
-      headers,
-      data: { productId: 'upgrade-pro500', session: demoSession('rounding@example.com') },
-    })
-    expect(upgrade.status()).toBe(404)
-    const invalidUpgrade = await page.request.post('/api/admin/products', {
-      headers,
-      data: { ...product, upgrade: true, plan: 'plus', pricingMode: 'fixed' },
-    })
-    expect(invalidUpgrade.status()).toBe(400)
-  } finally {
-    expect((await page.request.post('/api/admin/products', { headers, data: product })).ok()).toBe(
-      true,
-    )
-    expect(
-      (await page.request.post('/api/admin/settings', { headers, data: original.settings })).ok(),
-    ).toBe(true)
-  }
-})
-test('procurement requires an admin, defaults off and never charges a supplier in demo', async ({
-  page,
-}) => {
-  const headers = { origin: testOrigin, 'X-GetGPT-Request': '1' }
-  expect((await page.request.get('/api/admin/procurement')).status()).toBe(401)
-  expect((await page.request.post('/api/aicdk/webhook', { data: {} })).status()).toBe(404)
-  await page.goto('/')
-  await login(page, 'admin@example.com')
-  await page.goto('/admin')
-  await openAdminPage(page, '商品管理')
-  await page.getByRole('button', { name: '读取上游目录' }).click()
-  await expect(page.getByText('该服务尚未启用，请联系管理员')).toBeVisible()
-  const purchase = await page.request.post('/api/admin/procurement/orders', {
-    headers,
-    data: {
-      requestKey: crypto.randomUUID(),
-      integrationId: 'absent',
-      productId: 'plus',
-      upstreamProductId: 1,
-      skuId: 2,
-      quantity: 1,
-    },
-  })
-  expect(purchase.status()).toBe(409)
-  expect((await purchase.json()).error).toContain('演示模式')
-  expect((await (await page.request.get('/api/admin/procurement')).json()).purchases).toEqual([])
-})
-for (const pending of ['first page', 'older page']) {
-  test(`procurement ignores a late ${pending} after switching filters`, async ({ page }) => {
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let showFiltered!: () => void
-    const filterGate = new Promise<void>((resolve) => {
-      showFiltered = resolve
-    })
-    let waiting = false
-    await page.route(/\/api\/admin\/procurement(?:\?.*)?$/, async (route) => {
-      const { searchParams } = new URL(route.request().url())
-      const state = searchParams.get('state')
-      const older = searchParams.has('before')
-      if (state) await filterGate
-      if (!state && (pending === 'first page' || older)) {
-        waiting = true
-        await gate
-      }
-      await route.fulfill({
-        json: {
-          mappings: [],
-          reviewCount: 1,
-          hasMore: !state && !older,
-          purchases: [
-            {
-              id: state ? 'filtered-review' : 'unfiltered-received',
-              state: state ?? 'received',
-              createdAt: new Date().toISOString(),
-            },
-          ],
-        },
-      })
-    })
-    try {
-      await page.goto('/')
-      await login(page, 'admin@example.com')
-      await page.goto('/admin')
-      await openAdminPage(page, '商品管理')
-      if (pending === 'older page')
-        await page.getByRole('button', { name: '加载更早的采购单' }).click()
-      await expect.poll(() => waiting).toBe(true)
-      await page.getByLabel('按状态筛选').click()
-      await page
-        .locator('.ant-select-dropdown:visible')
-        .getByText('需人工核对', { exact: true })
-        .click()
-      await expect(page.getByText('unfiltered-received')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: '加载更早的采购单' })).toHaveCount(0)
-      showFiltered()
-      await expect(page.getByText('filtered-review')).toBeVisible()
-      const finished = page.waitForEvent('requestfinished', (request) => {
-        const url = new URL(request.url())
-        return url.pathname === '/api/admin/procurement' && !url.searchParams.has('state')
-      })
-      release()
-      await finished
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      )
-      await expect(page.getByText('filtered-review')).toBeVisible()
-      await expect(page.getByText('unfiltered-received')).toHaveCount(0)
-    } finally {
-      release()
-      showFiltered()
-    }
-  })
-}
-test('saved procurement mappings reopen without a catalog and drafts do not cross plans', async ({
-  page,
-}) => {
-  let mapping = {
-    productId: 'plus',
-    integrationId: 'supplier',
-    upstreamProductId: 20,
-    skuId: 34,
-    purchaseAfterPayment: true,
-  }
-  await page.route('**/api/admin/procurement', (route) =>
-    route.fulfill({ json: { mappings: [mapping], purchases: [] } }),
-  )
-  await page.route('**/api/admin/procurement/mapping', (route) => {
-    mapping = route.request().postDataJSON()
-    return route.fulfill({ json: { saved: true } })
-  })
-  await page.route('**/api/admin/procurement/catalog?*', (route) => {
-    const skuId = new URL(route.request().url()).searchParams.get('page') === '1' ? 35 : 34
-    return route.fulfill({
-      json: {
-        integrationId: 'supplier',
-        info: { site_name: '测试目录', balance: '0', currency: 'CNY' },
-        total: 51,
-        items: [
-          {
-            id: 20,
-            is_active: true,
-            fulfillment_type: 'auto',
-            title: { 'zh-CN': '测试商品' },
-            skus: [
-              {
-                id: skuId,
-                is_active: true,
-                sku_code: `S${skuId}`,
-                price_amount: '2',
-                stock_quantity: 1,
-              },
-            ],
-          },
-        ],
-      },
-    })
-  })
-  await page.goto('/')
-  await login(page, 'admin@example.com')
-  await page.goto('/admin')
-  await openAdminPage(page, '商品管理')
-  const savedPlan = page.getByRole('button', { name: 'ChatGPT Plus', exact: true })
-  const row = page.getByRole('row').filter({ has: savedPlan })
-  const mode = page.getByRole('checkbox', { name: /付款后按单采购/ })
-  const save = page.getByRole('button', { name: '保存映射' })
-  const dropdown = page.locator('.ant-select-dropdown:visible')
-  await expect(row).toContainText('付款后按单采购')
-  await expect(page.getByText('暂无采购记录')).toBeVisible()
-  await savedPlan.click()
-  await expect(page.getByText('SKU #34（已保存）', { exact: true })).toBeVisible()
-  await expect(mode).toBeChecked()
-  await page.getByRole('button', { name: '读取上游目录' }).click()
-  await expect(save).toBeDisabled()
-  await page.getByRole('button', { name: '下一页' }).click()
-  await expect(page.getByText(/测试商品 · S34/)).toBeVisible()
-  await expect(mode).toBeChecked()
-  await page.getByRole('button', { name: '上一页' }).click()
-  await page.getByLabel('上游 SKU').click()
-  await dropdown.getByText(/测试商品 · S35/).click()
-  await expect(mode).not.toBeChecked()
-  await page.getByLabel('本地充值套餐').click()
-  await dropdown.getByText('ChatGPT Go', { exact: true }).click()
-  await expect(page.getByText('选择上游发卡 SKU', { exact: true })).toBeVisible()
-  await expect(save).toBeDisabled()
-  await savedPlan.click()
-  await expect(mode).toBeChecked()
-  await page.getByLabel('上游 SKU').click()
-  await dropdown.getByText(/测试商品 · S35/).click()
-  await save.click()
-  await expect(row).toContainText('手动进货')
-  expect(mapping).toEqual({
-    productId: 'plus',
-    integrationId: 'supplier',
-    upstreamProductId: 20,
-    skuId: 35,
-    purchaseAfterPayment: false,
-  })
-  await page.reload()
-  await openAdminPage(page, '商品管理')
-  await expect(row.getByRole('cell', { name: '35', exact: true })).toBeVisible()
-  await savedPlan.click()
-  await expect(page.getByText('SKU #35（已保存）', { exact: true })).toBeVisible()
-  await expect(mode).not.toBeChecked()
+test('a guest obtains a subscription upgrade quote before placing the order', async ({ page }) => {
+  await page.goto('/upgrade')
+  await page.getByRole('link', { name: '查看升级报价' }).first().click()
+  await expect(page.getByRole('heading', { name: '确认本次订阅升级' })).toBeVisible()
+  await expect(page.locator('.summary-price')).toHaveText('按账号报价')
+  await page.getByLabel('联系邮箱', { exact: true }).fill(testEmail())
+  await page.getByRole('checkbox', { name: /我确认有权使用该账号/ }).check()
+  await page.getByRole('button', { name: /验证账号并确认价格/ }).click()
+  const confirm = page.getByRole('button', { name: /确认订单 · ¥/ })
+  await expect(confirm).toBeEnabled()
+  const created = page.waitForRequest('**/api/orders')
+  await confirm.click()
+  const body = (await created).postDataJSON()
+  expect(body.quoteId).toBeTruthy()
+  expect(body).not.toHaveProperty('session')
+  expect(body).not.toHaveProperty('amount')
+  await expect(page).toHaveURL(/\/orders\/o_/)
 })
 test('EPay has one entry and selects protocol-specific fields inside configuration', async ({
   page,
@@ -657,20 +380,18 @@ test('admin configuration keeps secrets write-only and uses separate RBAC roles'
   await openAdminPage(page, '支付与服务')
   const card = page
     .locator('.ant-card')
-    .filter({ has: page.getByRole('heading', { name: 'AICDK 兑换服务' }) })
+    .filter({ has: page.getByRole('heading', { name: 'Sendflare 邮件' }) })
   await card.getByRole('button').click()
   const dialog = page.getByRole('dialog')
-  const address = dialog.getByLabel('AICDK 地址')
-  await expect(address).toHaveValue('https://cdki.link')
-  await address.fill('http://aicdk.internal:8080')
-  await dialog.getByLabel('开放 API Key').fill('test-only-write-only-key')
-  await dialog.getByRole('switch').check()
+  const address = dialog.getByLabel('发件地址')
+  await address.fill('shop@example.com')
+  await dialog.getByLabel('Sendflare API Key').fill('test-only-write-only-key')
   await dialog.getByRole('button', { name: '加密保存配置' }).click()
   await expect(dialog).toBeHidden()
   await card.getByRole('button').click()
-  await expect(page.getByLabel('开放 API Key')).toHaveValue('')
-  await expect(address).toHaveValue('http://aicdk.internal:8080')
-  await expect(page.getByLabel('开放 API Key')).toHaveAttribute(
+  await expect(dialog.getByLabel('Sendflare API Key')).toHaveValue('')
+  await expect(address).toHaveValue('shop@example.com')
+  await expect(dialog.getByLabel('Sendflare API Key')).toHaveAttribute(
     'placeholder',
     '已保存，留空保持不变',
   )

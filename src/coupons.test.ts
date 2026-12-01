@@ -133,7 +133,7 @@ describe('coupon domain pricing and validation', () => {
     expect(wrongScope.eligible).toBe(false)
   })
 
-  it('does not advertise discounts on retired upgrades even for sitewide coupons', () => {
+  it('waits for the account quote before advertising upgrade savings', () => {
     const catalogPreview = evaluateCouponPrice(
       {
         discountKind: 'fixed',
@@ -148,7 +148,7 @@ describe('coupon domain pricing and validation', () => {
     )
     expect(catalogPreview).toMatchObject({
       eligible: false,
-      upgradeDynamic: false,
+      upgradeDynamic: true,
       discountAmount: 0,
     })
   })

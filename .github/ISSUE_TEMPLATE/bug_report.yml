@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        安全漏洞请按 SECURITY.md 私下报告。请去除日志与截图中的邮箱、订单信息、卡密、Session、Cookie 和密钥。
+        安全漏洞请按 SECURITY.md 私下报告。请去除日志与截图中的邮箱、订单信息、Session、Cookie 和密钥。
   - type: input
     id: version
     attributes:

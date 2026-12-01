@@ -12,12 +12,9 @@ export interface OrderRefund {
   completedAt: string | null
 }
 export interface AdminOrder extends Order {
-  inventoryReleaseRounds?: import('./inventory-types').InventoryReleaseRound[]
   ipAddress: string | null
   provider: PaymentProvider
-  resolutionRevision: string
-  fulfillmentResolution: import('./order-resolution').OrderResolution | null
-  refillHistory?: import('./order-refill').RefillHistory
+  upstreamOrderId?: string | null
   refundRecord: {
     note: string
     actor: string | null
@@ -25,13 +22,18 @@ export interface AdminOrder extends Order {
     resolvedBy: string | null
   } | null
 }
-export interface PricingRules {
-  fxRateBps: number
-  markupBps: number
-  serviceFee: number
-  minimum: number
-  minimumProfit?: number
-  roundingStep?: 1 | 10 | 100 | 1000
+export interface QuoteField {
+  key: string
+  label: string
+  description?: string
+  type?: 'text' | 'credential' | 'select' | 'integer_step'
+  options?: string[]
+  min?: number
+  max?: number
+  step?: number
+  control?: 'text' | 'textarea'
+  maxLength?: number
+  optional?: boolean
 }
 export interface Product {
   id: string
@@ -44,11 +46,11 @@ export interface Product {
   enabled: boolean
   featured: boolean
   upgrade: boolean
-  pricingMode: 'fixed' | 'markup'
+  pricingMode: 'fixed' | 'input'
   priceCurrency: 'CNY' | 'USD'
   roundingStep: 1 | 10 | 100 | 1000
   priceStatus?: 'ready' | 'pending'
-  enabledBatchCount?: number
+  quoteFields?: QuoteField[]
 }
 export interface User {
   id: string
@@ -79,14 +81,14 @@ export interface Order {
   externalAmount: number
   status: OrderStatus
   channel: Channel
+  paymentAttempted?: boolean
+  paymentExpiresAt?: string
   createdAt: string
   completedAt?: string | null
   rateBps: number
   settlementDays: number
   firstOrderOnly: boolean
   fulfillmentStatus?: string | null
-  refillCount?: number
-  canRefill?: boolean
   refund?: OrderRefund | null
 }
 export type CouponDiscountKind = 'fixed' | 'percent'
@@ -240,7 +242,6 @@ export interface ReferralTier {
   rateBps: number
 }
 export interface Settings {
-  manualInventoryRelease?: boolean
   brandName?: string
   brandLogo?: string
   rateBps: number
@@ -258,19 +259,6 @@ export interface Settings {
   epayVersion?: 'epay_v1' | 'epay_v2'
   emailProvider: 'smtp' | 'resend' | 'sendflare'
   paymentLimits?: Partial<Record<Exclude<Channel, 'balance'>, { min: number; max: number }>>
-  upgradePricing?: PricingRules & {
-    fxMode?: 'manual' | 'auto'
-    configured?: boolean
-    targets?: Record<
-      string,
-      {
-        markupBps: number
-        serviceFee: number
-        minimumProfit: number
-        roundingStep?: 1 | 10 | 100 | 1000
-      }
-    >
-  }
 }
 export interface Audit {
   id: string
@@ -280,6 +268,7 @@ export interface Audit {
   createdAt: string
 }
 export interface Bootstrap {
+  catalogUnavailable?: boolean
   turnstile: { siteKey: string; login: boolean; purchase: boolean }
   mode: 'demo' | 'live'
   user: User | null
@@ -319,6 +308,7 @@ export interface AccountData {
   affiliateCoupons?: AffiliateCouponSummary[]
 }
 export interface AdminData {
+  catalogUnavailable?: boolean
   pagination?: { page: number; pageSize: number; total: number }
   pendingWithdrawalCount?: number
   overview?: {
@@ -357,15 +347,15 @@ export interface AdminData {
   withdrawals: Withdrawal[]
   settings: Settings
   audit: Audit[]
-  inventory: { productId: string; available: number; reserved: number; consumed: number }[]
 }
 export interface Quote {
-  purchaseAfterPayment?: boolean
+  status?: 'pending' | 'ready'
   id: string
   productId: string
   email: string
   amount: number
   expiresAt: string
-  currentPlan?: string
   targetPlan?: string
+  eligibilitySummary?: string
+  accountMask?: string
 }

@@ -1,8 +1,7 @@
 import Link from 'next/link'
-import { products } from '../server/services'
+import { CatalogUnavailable, storefrontCatalog } from './_storefront-catalog'
 import { PlanCard } from '../components/PlanCard'
 import { PlanPrice } from '../components/PlanPrice'
-import { ProPlanCard } from '../components/ProPlanCard'
 import { Support } from '../components/Support'
 import { JsonLd } from '../components/JsonLd'
 import { pageMetadata, siteOrigin } from '../seo'
@@ -10,18 +9,14 @@ import { siteBrand } from '../server/site-settings'
 export const dynamic = 'force-dynamic'
 export const generateMetadata = () =>
   pageMetadata(
-    'ChatGPT Plus / Pro 充值｜套餐价格',
-    '查看 ChatGPT 充值套餐与服务说明。为自己的账号充值，游客无需注册，先检查账号和价格，再付款并跟踪订单。',
+    'ChatGPT 账号直充与订阅升级｜套餐与报价',
+    '查看当前可购买的账号充值和订阅升级服务。先检查账号并确认本次报价，再付款和跟踪进度。',
     '/',
   )
 export default async function Home() {
-  const [catalog, brand] = await Promise.all([products(), siteBrand()])
-  const proVariants = ['pro5', 'pro20', 'promax'].flatMap((plan) => {
-    const product = catalog.find((p) => p.plan === plan)
-    return product ? [product] : []
-  })
-  const proIds = new Set(proVariants.map((p) => p.id))
-  const recommended = catalog.find((p) => p.featured) || catalog[0]
+  const [catalog, brand] = await Promise.all([storefrontCatalog(), siteBrand()])
+  const purchasable = catalog?.filter((product) => product.priceStatus !== 'pending') ?? []
+  const recommended = purchasable.find((product) => product.featured) ?? purchasable[0]
   return (
     <main className="storefront">
       <JsonLd
@@ -36,7 +31,7 @@ export default async function Home() {
       />
       <section className="hero container">
         <div className="hero-copy">
-          <div className="eyebrow">Go、Plus 与 Pro 充值套餐</div>
+          <div className="eyebrow">账号直充与订阅升级</div>
           <h1>
             更省心的 ChatGPT
             <br />
@@ -69,11 +64,22 @@ export default async function Home() {
                 <span>充值到自己的账号</span>
               </div>
               <h2>选择 {recommended.name}</h2>
-              <p className="entry-subtitle">{recommended.subtitle}</p>
+              <p className="entry-subtitle">{recommended.description || recommended.subtitle}</p>
               <PlanPrice product={recommended} variant="hero" />
-              <Link className="entry-cta" href={`/checkout?product=${recommended.id}`}>
-                {recommended.priceStatus === 'pending' ? '查看套餐状态' : '开始充值'}
+              <Link
+                className="entry-cta"
+                href={`/checkout?product=${encodeURIComponent(recommended.id)}`}
+              >
+                {recommended.upgrade ? '查看升级报价' : '开始充值'}
                 <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+          ) : catalog === null ? (
+            <div className="entry-plan">
+              <h2>已经下单？</h2>
+              <p className="entry-terms">保留原订单页查看进度，或用下单时的联系邮箱登录查单。</p>
+              <Link className="entry-cta" href="/account">
+                登录查单 <span aria-hidden="true">→</span>
               </Link>
             </div>
           ) : (
@@ -93,21 +99,29 @@ export default async function Home() {
             <div>
               <div className="eyebrow">套餐与价格</div>
               <h2>找到适合你的使用方式。</h2>
-              <p>从轻量使用到高阶模型，再到 10 倍、20 倍、50 倍额度，按需求选择。</p>
+              <p>
+                为自己的账号选择服务。已有订阅？
+                <Link className="text-link" href="/upgrade">
+                  查看订阅升级 →
+                </Link>
+              </p>
             </div>
             <Link href="/compare" className="secondary-link">
               比较全部套餐 <span aria-hidden="true">↗</span>
             </Link>
           </div>
           <div className="catalog-group">
-            <div className="plan-grid">
-              {catalog
-                .filter((p) => !proIds.has(p.id))
-                .map((product) => (
+            {catalog === null ? (
+              <CatalogUnavailable retryHref="/" />
+            ) : catalog.length ? (
+              <div className="plan-grid">
+                {catalog.map((product) => (
                   <PlanCard key={product.id} product={product} />
                 ))}
-              {proVariants.length > 0 && <ProPlanCard products={proVariants} />}
-            </div>
+              </div>
+            ) : (
+              <p>暂时没有上架的商品，请稍后再来。</p>
+            )}
           </div>
         </div>
       </section>

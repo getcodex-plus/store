@@ -1,0 +1,102 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  config: { demo: false },
+  quoteFindFirst: vi.fn(),
+  getPriceRequest: vi.fn(),
+  origin: 'https://store.example',
+}))
+
+vi.mock('./db', async (original) => ({
+  ...(await original<typeof import('./db')>()),
+  db: { quote: { findFirst: mocks.quoteFindFirst } },
+  transaction: vi.fn(),
+}))
+vi.mock('./config', async (original) => ({
+  ...(await original<typeof import('./config')>()),
+  get demo() {
+    return mocks.config.demo
+  },
+}))
+vi.mock('./integrations/misebako', async (original) => ({
+  ...(await original<typeof import('./integrations/misebako')>()),
+  misebakoOrigin: () => mocks.origin,
+  getMisebakoPriceRequest: mocks.getPriceRequest,
+}))
+
+import { readQuote } from './quotes'
+
+const pendingRecord = {
+  id: 'q_local_pending',
+  browserDigest: 'browser-1',
+  productId: 'direct-plus',
+  email: 'buyer@example.com',
+  amount: 0,
+  status: 'pending',
+  targetPlan: 'ChatGPT Plus',
+  upstreamOrigin: mocks.origin,
+  upstreamPriceRequestId: '742d1101-bcc7-4372-9fb5-c942ac596846',
+  expiresAt: new Date(Date.now() + 300_000),
+  pricingSnapshot: { mode: 'misebako', upstreamCurrency: 'USD' },
+  product: {
+    quoteFields: [
+      { key: 'session', label: 'ChatGPT Session', type: 'credential', control: 'textarea' },
+      { key: 'billing_name', label: '账单姓名', type: 'text', maxLength: 64, optional: true },
+      { key: 'region_hint', label: '地区备注', type: 'text', optional: true },
+    ],
+  },
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  mocks.config.demo = false
+  mocks.quoteFindFirst.mockResolvedValue(pendingRecord)
+})
+
+describe('Misebako quote decline mapping', () => {
+  it('maps quote_billing_name_invalid to a targeted billing_name ApiError', async () => {
+    mocks.getPriceRequest.mockResolvedValueOnce({
+      status: 'declined',
+      code: 'quote_billing_name_invalid',
+    })
+    await expect(readQuote(pendingRecord.id, 'browser-1')).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('账单姓名'),
+      details: { code: 'quote_billing_name_invalid', fieldKey: 'billing_name' },
+    })
+  })
+
+  it('maps generic quote_<field>_invalid codes using the product field label', async () => {
+    mocks.getPriceRequest.mockResolvedValueOnce({
+      status: 'declined',
+      code: 'quote_region_hint_invalid',
+    })
+    await expect(readQuote(pendingRecord.id, 'browser-1')).rejects.toMatchObject({
+      status: 409,
+      message: '请核对「地区备注」后再重新询价',
+      details: { code: 'quote_region_hint_invalid', fieldKey: 'region_hint' },
+    })
+  })
+
+  it('maps quote_session_expired and quote_blocked_account_deactivated cleanly', async () => {
+    mocks.getPriceRequest
+      .mockResolvedValueOnce({ status: 'declined', code: 'quote_session_expired' })
+      .mockResolvedValueOnce({ status: 'declined', code: 'quote_blocked_account_deactivated' })
+      .mockResolvedValueOnce({ status: 'declined', code: 'invalid_quote_inputs' })
+
+    await expect(readQuote(pendingRecord.id, 'browser-1')).rejects.toMatchObject({
+      status: 409,
+      details: { code: 'quote_session_expired', fieldKey: 'session' },
+    })
+    await expect(readQuote(pendingRecord.id, 'browser-1')).rejects.toMatchObject({
+      status: 409,
+      message: '该账号已停用，请更换账号',
+      details: { code: 'quote_blocked_account_deactivated' },
+    })
+    await expect(readQuote(pendingRecord.id, 'browser-1')).rejects.toMatchObject({
+      status: 409,
+      message: '请核对已填信息，再重新获取报价',
+      details: { code: 'invalid_quote_inputs' },
+    })
+  })
+})

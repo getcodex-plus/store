@@ -8,7 +8,6 @@ const lockTables = {
   wallets: Prisma.raw('"wallets"'),
   orders: Prisma.raw('"orders"'),
   quotes: Prisma.raw('"quotes"'),
-  inventory: Prisma.raw('"inventory"'),
   products: Prisma.raw('"products"'),
   coupons: Prisma.raw('"coupons"'),
   roles: Prisma.raw('"roles"'),
@@ -43,65 +42,12 @@ export async function databaseNow(client: DbClient = db) {
   return row.now
 }
 
-export async function claimStockPurchase(client: DbClient) {
-  const [row] = await client.$queryRaw<{ id: string }[]>`SELECT id FROM stock_purchases
-    WHERE state IN ('queued','polling') AND next_run_at <= now()
-    ORDER BY next_run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`
-  if (!row) return null
-  return client.stockPurchase.update({
-    where: { id: row.id },
-    data: { attempts: { increment: 1 }, nextRunAt: new Date(Date.now() + 90_000) },
-  })
-}
-
 export async function lockCommissions(client: DbClient, userId: string) {
   await client.$queryRaw`SELECT id FROM commissions WHERE user_id=${userId} FOR UPDATE`
 }
 
 export async function lockIntegration(client: DbClient, provider: string) {
   await client.$queryRaw`SELECT id FROM integrations WHERE provider=${provider} AND active=true FOR UPDATE`
-}
-
-// Must run inside the order transaction. Keep the row lock through preflight,
-// quote binding and order creation; any failure rolls the reservation back.
-function availableInventory(productId: string) {
-  return Prisma.sql`i.product_id=${productId}
-    AND i.enabled=true
-    AND NOT EXISTS(SELECT 1 FROM inventory_replacements r WHERE r.inventory_id=i.id)
-    AND (i.batch_id IS NULL OR EXISTS(SELECT 1 FROM inventory_batches b WHERE b.id=i.batch_id AND b.enabled=true))
-    AND (i.status='available' OR (i.status='reserved' AND i.reserved_until<now()))
-    AND NOT EXISTS(SELECT 1 FROM quotes q JOIN orders o ON o.quote_id=q.id
-      WHERE q.inventory_id=i.id AND o.status<>'cancelled')`
-}
-
-export async function discountInventoryCountries(client: DbClient, productId: string) {
-  const rows = await client.$queryRaw<{ country: string }[]>`
-    SELECT DISTINCT i.discount_country AS country FROM inventory i
-    WHERE ${availableInventory(productId)} AND i.discount_country IS NOT NULL`
-  return rows.map((row) => row.country)
-}
-
-export async function reserveInventory(
-  client: DbClient,
-  productId: string,
-  discountCountry: string | null = null,
-) {
-  // Batch toggles wait for allocations already in flight. New allocations then
-  // use all enabled batches (and enabled inventory without a batch).
-  const [product] = await client.$queryRaw<{ id: string }[]>`
-    SELECT id FROM products WHERE id=${productId} FOR SHARE`
-  if (!product) return null
-  const [stock] = await client.$queryRaw<{ id: string }[]>`SELECT i.id FROM inventory i
-    WHERE ${availableInventory(productId)}
-      AND i.discount_country IS NOT DISTINCT FROM ${discountCountry}::text
-    ORDER BY i.id FOR UPDATE OF i SKIP LOCKED LIMIT 1`
-  if (!stock) return null
-  // Recover only the chosen expired reservation. A bulk expiry UPDATE would
-  // wait on other checkouts before SKIP LOCKED ever gets a chance to run.
-  return client.inventory.update({
-    where: { id: stock.id },
-    data: { status: 'reserved', reservedUntil: null },
-  })
 }
 
 export async function qualifiedInvitesSql(client: DbClient, userId: string) {
@@ -131,10 +77,12 @@ export async function recordViewSql(
   visitor: string,
   productId: string,
   source: string,
+  requireLocalProduct: boolean,
 ) {
   await db.$executeRaw`INSERT INTO funnel_events(id,event,visitor_key,product_id,source)
-    SELECT ${id},${event},${visitor},id,${source} FROM products
-    WHERE id=${productId} AND enabled=true ON CONFLICT DO NOTHING`
+    SELECT ${id},${event},${visitor},${productId},${source}
+    WHERE NOT ${requireLocalProduct} OR EXISTS (SELECT 1 FROM products WHERE id=${productId} AND enabled)
+    ON CONFLICT DO NOTHING`
 }
 
 export async function funnelReportSql(): Promise<FunnelRow[]> {
@@ -160,14 +108,6 @@ export async function claimJob(client: DbClient, lease: string) {
   await client.$executeRaw`UPDATE jobs SET locked_until=now()+interval '2 minutes',
     lease=${lease},attempts=attempts+1 WHERE id=${job.id}`
   return job
-}
-
-export function markRedemptionConflict(client: DbClient, orderId: string, refillCount: number) {
-  return client.$executeRaw`
-    UPDATE orders SET fulfillment_status = 'redemption_conflict'
-    WHERE id = ${orderId} AND status = 'processing'
-      AND jsonb_array_length(refill_history) = ${refillCount}
-  `
 }
 
 export async function claimExchangeRate(pair: string, lease: string) {

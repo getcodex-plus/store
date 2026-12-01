@@ -157,8 +157,7 @@ export async function assessRisk(
   return decision
 }
 
-// A rejection after upstream preflight must roll back inventory/quote changes.
-// Persist its evidence only after that rollback completes.
+// Persist the decision only after the rejected transaction rolls back.
 export class RiskRejection extends ApiError {
   constructor(
     public scene: string,

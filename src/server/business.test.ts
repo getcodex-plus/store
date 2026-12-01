@@ -134,6 +134,10 @@ suite('PostgreSQL payment, wallet and authorization invariants', () => {
     const visitor = id('browser_')
     await recordView(visitor, 'checkout_view', productId, 'google')
     await recordView(visitor, 'checkout_view', productId, 'google')
+    await recordView(visitor, 'plan_view', 'missing-demo-product', 'google')
+    await db.product.update({ where: { id: productId }, data: { enabled: false } })
+    await recordView(visitor, 'plan_view', productId, 'google')
+    await db.product.update({ where: { id: productId }, data: { enabled: true } })
     const q = await createQuote(productId, demoSession('metrics@example.com'), visitor, {
       source: 'google',
       analytics: true,
@@ -343,13 +347,18 @@ suite('PostgreSQL payment, wallet and authorization invariants', () => {
     await testQuery(Prisma.sql`DELETE FROM user_roles WHERE user_id=${user.id}`)
     expect(await permissionsFor(user)).toEqual([])
   })
-  it('hides legacy upgrade rows and rejects new quotes for them even when enabled', async () => {
+  it('lists demo subscription upgrades, quotes them and rejects expired offers', async () => {
     await testQuery(
-      Prisma.sql`INSERT INTO products(id,name,subtitle,description,price,features,plan,upgrade,pricing_mode) VALUES('test-upgrade','Upgrade','','',1,'[]','promax',true,'markup') ON CONFLICT DO NOTHING`,
+      Prisma.sql`INSERT INTO products(id,name,subtitle,description,price,features,plan,upgrade,pricing_mode) VALUES('test-upgrade','Upgrade','','',1,'[]','promax',true,'input') ON CONFLICT DO NOTHING`,
     )
     for (const all of [true, false])
-      expect((await products(all)).some((item) => item.upgrade)).toBe(false)
-    await expect(createQuote('test-upgrade', demoSession(), browser)).rejects.toThrow('已下架')
+      expect((await products(all)).some((item) => item.id === 'test-upgrade' && item.upgrade)).toBe(
+        true,
+      )
+    await expect(createQuote('test-upgrade', demoSession(), browser)).resolves.toMatchObject({
+      amount: 1,
+      status: 'ready',
+    })
     const stale = await quote()
     await testQuery(
       Prisma.sql`UPDATE quotes SET expires_at=now()-interval '1 minute' WHERE id=${stale}`,
@@ -374,7 +383,7 @@ suite('PostgreSQL payment, wallet and authorization invariants', () => {
     const snapshot = (
       await testQuery(Prisma.sql`SELECT pricing_snapshot FROM quotes WHERE id=${fixed.id}`)
     ).rows[0].pricing_snapshot
-    expect(snapshot).toEqual({ mode: 'fixed', price: 4937 })
+    expect(snapshot).toMatchObject({ mode: 'demo', costFloor: 4937 })
     await testQuery(Prisma.sql`UPDATE products SET price=5279 WHERE id=${productId}`)
     expect((await createQuote(productId, session, browser)).amount).toBe(5279)
     const order = await newOrder(user, browser, {
@@ -383,12 +392,6 @@ suite('PostgreSQL payment, wallet and authorization invariants', () => {
       requestKey: id(),
     })
     expect(order.amount).toBe(4937)
-    await expect(
-      testQuery(Prisma.sql`UPDATE products SET pricing_mode='markup' WHERE id=${productId}`),
-    ).rejects.toThrow()
-    await expect(
-      testQuery(Prisma.sql`UPDATE products SET upgrade=true WHERE id=${productId}`),
-    ).rejects.toThrow()
   })
   it('refreshes FX once in the background, serves cached retail prices and preserves locked quote amounts', async () => {
     const productId = id('usd_')
@@ -1514,5 +1517,4 @@ suite('PostgreSQL payment, wallet and authorization invariants', () => {
     expect(orderIdFor(seed).length).toBeLessThanOrEqual(32)
     expect(orderIdFor(seed)).toMatch(/^o_[0-9a-f]{30}$/)
   })
-
 })

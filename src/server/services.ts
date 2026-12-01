@@ -2,42 +2,26 @@ import type {
   AccountData,
   AdminData,
   Channel,
-  Product,
-  Quote,
   Settings,
   User,
   Withdrawal,
   WithdrawalEstimate,
 } from '../types'
+import { db, Prisma, transaction, upstreamTransaction, uniqueConflict, type DbClient } from './db'
 import {
-  db,
-  Prisma,
-  transaction,
-  upstreamTransaction,
-  checkoutTransaction,
-  uniqueConflict,
-  type DbClient,
-} from './db'
-import {
-  productView,
   orderView,
   adminOrderView,
-  canOfferRefill,
   paymentOrderView,
-  quoteView,
   userView,
   commissionView,
   storedWithdrawalView,
   walletEntryView,
   auditView,
   settingsData,
-  releaseRelations,
-  jsonInput,
+  publicSettingsView,
 } from './data'
 import {
   advisoryLock,
-  reserveInventory,
-  discountInventoryCountries,
   databaseNow,
   lockRow,
   lockSettings,
@@ -59,49 +43,33 @@ import {
   releaseCouponOrder,
   reserveCouponInTransaction,
 } from './coupons'
-import { decrypt, encrypt, hash, id, secretHash } from './crypto'
-import { openCredential, sealCredential } from './credential-storage'
-import { publicPlan } from './safe-errors'
+import { decrypt, encrypt, hash, id } from './crypto'
 import { integration, integrationViews } from './integrations/config'
 import {
-  checkAccount,
-  aicdkPlan,
-  preflight,
-  findRedemption,
-  getRedemption,
-  updateAccountSession,
-  resolveAicdk,
-  UpstreamError,
-  type AicdkBinding,
-} from './integrations/aicdk'
-import {
-  fulfillmentBusiness,
-  validateFulfillment,
-  type PricingSnapshot,
-} from './fulfillment-policy'
-import { reservePlusDiscount } from './plus-discount'
-import { paidOrderMapping } from './procurement'
+  assertMisebakoReceipt,
+  getMisebakoOrder,
+  MisebakoError,
+  misebakoOrigin,
+  submitMisebakoCredential,
+} from './integrations/misebako'
+import { products, saleProduct } from './catalog'
+import { snapshotSchema } from './quotes'
 import { createPayment, refundXorpay, type Receipt } from './integrations/payments'
 import { refundInputSchema, refundReviewDelayMs } from '../refunds'
-import { redemptionRequestId } from '../order-refill'
-import { orderResolutionSchema } from '../order-resolution'
-import type { Order as OrderRecord } from '../generated/prisma/client'
+import type { Order as OrderRecord, Quote as QuoteRecord } from '../generated/prisma/client'
 import { money, parseSession } from '../lib'
-import { paymentLimitError, convertedSubscriptionPrice } from '../pricing'
+import { paymentLimitError } from '../pricing'
 import {
   exchangeRate,
   exchangeRateStatus,
   refreshExchangeRate,
   requestExchangeRefresh,
-  type ExchangeRate,
 } from './exchange-rates'
-import { analyticsVisitor, funnelReport } from './funnel'
-import type { FunnelSource } from '../funnel'
+import { funnelReport } from './funnel'
 import { defaultReferralTiers, referralFunds, referralProgress } from '../referral'
 import { withdrawalReviewSchema, withdrawalSchema } from './referral-policy'
 import {
   assessRisk,
-  checkRiskRate,
   payoutFingerprint,
   riskDigest,
   RiskRejection,
@@ -116,14 +84,9 @@ import {
   estimateUsdtAmount,
 } from '../withdrawals'
 
-export type StoredQuote = Quote & {
-  browserDigest: string
-  aicdkIntegrationId?: string
-  inventoryId?: string
-  preflightToken?: string
-  preflightExpiresAt?: string
-  pricingSnapshot?: PricingSnapshot
-}
+export { products }
+export { quote, readQuote } from './quotes'
+
 export async function settings(): Promise<Settings> {
   const result = await db.setting.findUnique({ where: { id: 1 } })
   if (!result) throw new ApiError(503, '请先初始化数据库')
@@ -140,161 +103,8 @@ async function qualifiedInvites(userId: string, client: DbClient = db) {
   // Contact email remains stable when a guest order is later claimed by its owner.
   return qualifiedInvitesSql(client, userId)
 }
-export async function products(all = false): Promise<Product[]> {
-  const rank: Record<string, number> = { go: 0, plus: 1, pro5: 2, pro20: 3 }
-  const catalog = (
-    await db.product.findMany({
-      where: { upgrade: false, ...(all ? {} : { enabled: true }) },
-      include: { _count: { select: { inventoryBatches: { where: { enabled: true } } } } },
-    })
-  )
-    .map((record) => ({
-      ...productView(record),
-      ...(all ? { enabledBatchCount: record._count?.inventoryBatches ?? 0 } : {}),
-    }))
-    .sort((a, b) => (rank[a.plan] ?? 4) - (rank[b.plan] ?? 4) || a.price - b.price)
-  if (all) return catalog
-  const rate = catalog.some((p) => p.priceCurrency === 'USD') ? await exchangeRate() : undefined
-  return catalog.map((product) => {
-    if (product.priceCurrency === 'CNY') return product
-    let price = 0
-    if (rate) {
-      try {
-        price = convertedSubscriptionPrice(product.price, rate.rateE8, product.roundingStep)
-      } catch {
-        /* Unusable prices stay unavailable, never fall back to an unconverted amount. */
-      }
-    }
-    return { ...product, price, priceCurrency: 'CNY', priceStatus: price ? 'ready' : 'pending' }
-  })
-}
 export async function audit(actor: string, action: string, target: string, client: DbClient) {
   await client.audit.create({ data: { id: id('a_'), actor, action, target } })
-}
-export async function quote(
-  productId: string,
-  sessionText: string,
-  browser: string,
-  attribution: { source: FunnelSource; analytics: boolean } = {
-    source: 'direct',
-    analytics: false,
-  },
-): Promise<Quote> {
-  let session: ReturnType<typeof parseSession>
-  try {
-    session = parseSession(sessionText)
-  } catch (error) {
-    throw new ApiError(400, (error as Error).message)
-  }
-  const record = await db.product.findFirst({
-    where: { id: productId, enabled: true, upgrade: false },
-  })
-  if (!record) throw new ApiError(404, '商品已下架')
-  const product = productView(record)
-  let amount = product.price
-  let currentPlan: string | undefined
-  let pricingSnapshot: PricingSnapshot & { price?: number; currency?: string } = {
-    mode: 'fixed',
-    price: product.price,
-  }
-  let rate: ExchangeRate | undefined
-  if (product.pricingMode !== 'fixed') throw new ApiError(409, '此商品尚未配置固定售价')
-  if (product.priceCurrency === 'USD') {
-    rate = await exchangeRate(true)
-    if (!rate) throw new ApiError(503, '汇率暂不可用，请稍后重试')
-    amount = convertedSubscriptionPrice(product.price, rate.rateE8, product.roundingStep)
-    pricingSnapshot = {
-      mode: 'fixed',
-      currency: 'USD',
-      price: product.price,
-      roundingStep: product.roundingStep,
-      exchangeRate: rate,
-    }
-  }
-  const binding = demo ? undefined : await integration('aicdk')
-  if (binding) {
-    // Account checks never select, decrypt, reserve or transmit a redemption code.
-    const check = await checkAccount(session, binding)
-    if (check.account_email.toLowerCase() !== session.user.email.toLowerCase())
-      throw new ApiError(409, '检查结果与提交账号不匹配')
-    if (check.account_status !== 'active')
-      throw new ApiError(409, '此账号当前无法充值，请检查账号状态')
-    const group = check.subscription.purchase
-    const matches = group.plans.filter((p) => p.id === aicdkPlan(product.plan))
-    const target = matches[0]
-    const standardEligible =
-      group.eligible === true && matches.length === 1 && target.eligible === true
-    const offer =
-      product.plan === 'plus' ? check.subscription.offers?.plus_50_percent_discount : undefined
-    const discountQuotes = offer?.eligible === true ? offer.quotes : undefined
-    const procurement = await paidOrderMapping(productId)
-    const discountAvailable =
-      !procurement &&
-      discountQuotes &&
-      (await discountInventoryCountries(db, productId)).some((country) => discountQuotes[country])
-    if (!discountAvailable) {
-      if (matches.length !== 1) throw new ApiError(409, '该目标套餐暂不可用，请选择其他套餐')
-      if (group.eligible === null || target.eligible === null)
-        throw new ApiError(503, '账号适用性暂未确定，请稍后重新检查')
-      if (!standardEligible) throw new ApiError(409, '该账号不符合所选套餐的购买条件')
-    }
-    if (procurement) pricingSnapshot.procurement = procurement
-    else if (discountQuotes) {
-      pricingSnapshot = {
-        ...pricingSnapshot,
-        plusDiscount: { quotes: discountQuotes, standardEligible },
-      }
-    }
-    currentPlan = publicPlan(check.current_plan)
-  }
-  if (rate && Date.parse(rate.expiresAt) <= Date.now())
-    throw new ApiError(409, '汇率已过期，请重新验证账号')
-  // In live mode this email has now been matched against the upstream account.
-  await checkRiskRate('quote-target', { target: session.user.email.trim().toLowerCase() })
-  const q = {
-    id: id('q_'),
-    productId,
-    email: session.user.email.toLowerCase(),
-    amount,
-    ...(pricingSnapshot.procurement ? { purchaseAfterPayment: true } : {}),
-    currentPlan,
-    targetPlan: product.plan,
-    expiresAt: new Date(
-      Math.min(Date.now() + 9 * 60_000, rate ? Date.parse(rate.expiresAt) : Infinity),
-    ).toISOString(),
-  }
-  await transaction(async (client) => {
-    await client.quote.create({
-      data: {
-        id: q.id,
-        browserDigest: browser,
-        productId: q.productId,
-        email: q.email,
-        amount: q.amount,
-        expiresAt: q.expiresAt,
-        aicdkIntegrationId: binding?.id ?? null,
-        pricingSnapshot: pricingSnapshot ? jsonInput(pricingSnapshot as object) : Prisma.DbNull,
-        currentPlan: currentPlan ?? null,
-        targetPlan: product.plan,
-        analyticsVisitor: attribution.analytics ? analyticsVisitor(browser) : null,
-        attributionSource: attribution.source,
-      },
-    })
-    if (attribution.analytics)
-      await client.funnelEvent.createMany({
-        data: [
-          {
-            id: q.id,
-            event: 'quote_ready',
-            visitorKey: analyticsVisitor(browser),
-            productId,
-            source: attribution.source,
-          },
-        ],
-        skipDuplicates: true,
-      })
-  })
-  return q
 }
 async function walletChange(
   client: DbClient,
@@ -334,7 +144,6 @@ export async function newOrder(
     balanceAmount?: number
     referralCode?: string
     couponCode?: string
-    session?: string
   },
   ipAddress?: string,
 ) {
@@ -367,22 +176,23 @@ export async function newOrder(
       ...(normalizedCouponCode ? { couponCode: normalizedCouponCode } : {}),
     }),
   )
-  // Resolve configuration and precheck coupon before acquiring locks or calling preflight.
-  let binding: AicdkBinding | undefined
   let precheckedCoupon: Awaited<ReturnType<typeof precheckCouponForOrder>> | undefined
   if (input.quoteId) {
     const existingById = await db.order.findUnique({
       where: { id: orderId },
       select: { id: true },
     })
-    if (!demo) {
-      const q = await db.quote.findFirst({
+    if (!demo && !existingById) {
+      const stored = await db.quote.findFirst({
         where: { id: input.quoteId, browserDigest: browser },
-        select: { aicdkIntegrationId: true },
       })
-      if (!q?.aicdkIntegrationId && !existingById)
-        throw new ApiError(409, '请重新检查账号后创建订单')
-      if (q?.aicdkIntegrationId) binding = await resolveAicdk(q.aicdkIntegrationId)
+      if (
+        !stored?.upstreamQuoteId ||
+        stored.status !== 'ready' ||
+        stored.upstreamOrigin !== misebakoOrigin()
+      )
+        throw new ApiError(409, '请先取得有效报价再创建订单')
+      await saleProduct(stored.productId)
     }
     if (normalizedCouponCode && !existingById) {
       const storedQuote = await db.quote.findFirst({
@@ -392,18 +202,18 @@ export async function newOrder(
         ? await db.order.findUnique({ where: { quoteId: storedQuote.id }, select: { id: true } })
         : null
       if (storedQuote && !existingByQuote) {
-        const qView = quoteView(storedQuote)
         const prod = await db.product.findFirst({
-          where: { id: qView.productId, enabled: true, upgrade: false },
+          where: { id: storedQuote.productId, enabled: true },
           select: { id: true, upgrade: true },
         })
         if (prod) {
           precheckedCoupon = await precheckCouponForOrder(normalizedCouponCode, {
             user,
             contactEmail,
-            targetEmail: qView.email,
+            targetEmail: storedQuote.email,
             product: prod,
-            listAmount: qView.amount,
+            listAmount: storedQuote.amount,
+            costFloor: snapshotSchema.safeParse(storedQuote.pricingSnapshot).data?.costFloor,
           })
         }
       }
@@ -418,13 +228,12 @@ export async function newOrder(
         throw new ApiError(409, '同一请求标识不能用于不同的订单参数')
       return orderView(existing)
     }
-    let quoteRecord: StoredQuote | undefined
+    let quoteRecord: QuoteRecord | null = null
     let productRecord: { id: string; name: string; plan: string; upgrade: boolean } | undefined
     let name = '钱包充值'
     if (input.quoteId) {
       await lockRow(client, 'quotes', input.quoteId)
-      const stored = await client.quote.findUnique({ where: { id: input.quoteId } })
-      quoteRecord = stored ? quoteView(stored) : undefined
+      quoteRecord = await client.quote.findUnique({ where: { id: input.quoteId } })
       if (!quoteRecord || quoteRecord.browserDigest !== browser)
         throw new ApiError(404, '未找到账号验证结果')
       const old = await client.order.findUnique({ where: { quoteId: quoteRecord.id } })
@@ -438,97 +247,24 @@ export async function newOrder(
           throw new ApiError(409, '此验证结果已被用于其他订单，请在原订单继续')
         return orderView(old)
       }
-      if (Date.parse(quoteRecord.expiresAt) < Date.now())
+      if (quoteRecord.expiresAt.getTime() <= Date.now())
         throw new ApiError(409, '验证结果已过期，请重新验证账号')
+      if (
+        quoteRecord.status !== 'ready' ||
+        quoteRecord.amount <= 0 ||
+        (demo
+          ? !!quoteRecord.upstreamOrigin
+          : !quoteRecord.upstreamQuoteId || quoteRecord.upstreamOrigin !== misebakoOrigin())
+      )
+        throw new ApiError(409, '请先取得有效报价再创建订单')
       const product = await client.product.findFirst({
-        where: { id: quoteRecord.productId, enabled: true, upgrade: false },
+        where: { id: quoteRecord.productId, enabled: true },
       })
-      if (!product || quoteRecord.pricingSnapshot?.mode === 'markup')
-        throw new ApiError(409, '商品已下架，请重新选择')
-      if (quoteRecord.targetPlan && quoteRecord.targetPlan !== product.plan)
-        throw new ApiError(409, '目标套餐已变更，请重新验证账号')
+      if (!product) throw new ApiError(409, '商品已下架，请重新选择')
       productRecord = product
       name = product.name
     }
     const baseListAmount = quoteRecord?.amount ?? input.amount!
-    const preliminaryAmount = precheckedCoupon
-      ? precheckedCoupon.evaluated.finalAmount
-      : baseListAmount
-    const preliminaryBalance =
-      input.channel === 'balance' ? preliminaryAmount : (input.balanceAmount ?? 0)
-    if (
-      !Number.isSafeInteger(preliminaryBalance) ||
-      preliminaryBalance < 0 ||
-      preliminaryBalance > preliminaryAmount
-    )
-      throw new ApiError(400, '余额抵扣金额无效')
-    const preliminaryExternal = preliminaryAmount - preliminaryBalance
-    if (preliminaryExternal > 0 && input.channel !== 'balance' && !conf[input.channel])
-      throw new ApiError(409, '此支付方式暂未开放')
-    const preliminaryLimitError = paymentLimitError(conf, input.channel, preliminaryExternal)
-    if (preliminaryLimitError) throw new ApiError(409, preliminaryLimitError)
-    if (!demo && quoteRecord) {
-      if (!input.session) throw new ApiError(400, '账号信息已清除，请重新检查账号')
-      let session: ReturnType<typeof parseSession>
-      try {
-        session = parseSession(input.session)
-      } catch {
-        throw new ApiError(400, '账号信息格式不正确，请重新检查账号')
-      }
-      if (session.user.email.toLowerCase() !== quoteRecord.email)
-        throw new ApiError(409, '请使用本次报价对应的充值账号')
-      if (preliminaryBalance > 0) {
-        const wallet = await client.wallet.findUnique({ where: { userId: user!.id } })
-        if (!wallet || wallet.balance < preliminaryBalance)
-          throw new ApiError(409, '钱包余额不足，请先充值或选择其他支付方式')
-      }
-      const source = quoteRecord.pricingSnapshot?.procurement
-      if (source) {
-        const current = await paidOrderMapping(quoteRecord.productId, client)
-        if (
-          !current ||
-          current.integrationId !== source.integrationId ||
-          current.skuId !== source.skuId ||
-          current.upstreamProductId !== source.upstreamProductId
-        )
-          throw new ApiError(409, '此套餐供货配置已变更，请重新检查账号')
-      } else {
-        const discounted = await reservePlusDiscount(
-          client,
-          quoteRecord.productId,
-          quoteRecord,
-          session,
-          binding!,
-        )
-        if (!discounted && quoteRecord.pricingSnapshot?.plusDiscount?.standardEligible === false)
-          throw new ApiError(409, '此套餐暂不可用，请重新检查账号后重试')
-        const stock = discounted?.stock ?? (await reserveInventory(client, quoteRecord.productId))
-        if (!stock) throw new ApiError(409, '此套餐暂时缺货，请稍后再试')
-        if (discounted) quoteRecord.pricingSnapshot = discounted.snapshot
-        const checked =
-          discounted?.checked ??
-          (await preflight(
-            openCredential(stock.code, 'inventory', stock.id),
-            session,
-            binding!,
-            fulfillmentBusiness(quoteRecord),
-          ))
-        if (checked.status !== 'ready')
-          throw new UpstreamError('PRICE_REFRESH_PENDING', checked.retry_after ?? 2, false)
-        validateFulfillment(checked, quoteRecord)
-        if (Date.parse(quoteRecord.expiresAt) <= Date.now())
-          throw new ApiError(409, '报价已过期，请重新检查账号')
-        await client.quote.update({
-          where: { id: quoteRecord.id },
-          data: {
-            inventoryId: stock.id,
-            ...(discounted ? { pricingSnapshot: jsonInput(discounted.snapshot) } : {}),
-            preflightToken: sealCredential(checked.preflight_token, 'preflight', quoteRecord.id),
-            preflightExpiresAt: new Date((await databaseNow(client)).getTime() + 9 * 60_000),
-          },
-        })
-      }
-    }
     let reservedCoupon: Awaited<ReturnType<typeof reserveCouponInTransaction>> | undefined
     if (normalizedCouponCode && quoteRecord && productRecord) {
       const targetCoupon =
@@ -549,6 +285,7 @@ export async function newOrder(
           targetEmail: quoteRecord.email,
           product: { id: productRecord.id, upgrade: productRecord.upgrade },
           listAmount: baseListAmount,
+          costFloor: snapshotSchema.safeParse(quoteRecord.pricingSnapshot).data?.costFloor,
         },
       )
     }
@@ -679,14 +416,10 @@ export async function newOrder(
           provider: externalAmount === 0 ? 'balance' : provider,
           integrationId: externalAmount === 0 ? null : revision,
           kind: quoteRecord ? 'purchase' : 'topup',
-          fulfillmentStatus: quoteRecord?.pricingSnapshot?.procurement
-            ? 'awaiting_procurement'
-            : null,
           requestHash,
           contactEmail,
           guestBrowserDigest: user ? null : browser,
           ipAddress: ipAddress ?? null,
-          aicdkIntegrationId: quoteRecord?.aicdkIntegrationId ?? null,
           balanceAmount,
           externalAmount,
           inviterId,
@@ -697,9 +430,6 @@ export async function newOrder(
     if (reservedCoupon) {
       await reservedCoupon.createRedemption(externalAmount > 0)
     }
-    // Remote work and order foreign-key locks are finished. Serialize the final
-    // check and commit; the new row is still invisible to other transactions.
-    // Rejecting here rolls back the order, outbox, inventory and quote together.
     const subjects = { user: user?.id, email: contactEmail, target: quoteRecord?.email }
     for (const key of Object.entries(subjects)
       .filter((entry): entry is [string, string] => Boolean(entry[1]))
@@ -725,42 +455,41 @@ export async function newOrder(
       throw new RiskRejection('order-assessment', orderRisk, facts, subjects, orderId)
     if (balanceAmount > 0)
       await walletChange(client, user!.id, -balanceAmount, 'purchase', order.id)
-    if (externalAmount === 0) await dispatchPaidOrder(client, order.id, quoteRecord)
+    if (externalAmount === 0) await dispatchPaidOrder(client, order.id)
     return order
-  }, checkoutTransaction).catch(recordRiskRejection)
+  }).catch(recordRiskRejection)
   return outcome
 }
 
-async function dispatchPaidOrder(client: DbClient, orderId: string, quote?: StoredQuote) {
-  const source = quote?.pricingSnapshot?.procurement
-  if (source && quote) {
-    if (demo) throw new ApiError(409, '演示模式不会向上游采购或扣款')
-    await client.stockPurchase.create({
-      data: {
-        ...source,
-        productId: quote.productId,
-        orderId,
-        id: orderId,
-        actor: 'system',
-        quantity: 1,
-      },
-    })
-  } else {
-    await client.job.createMany({
-      data: [{ id: id('job_'), orderId }],
-      skipDuplicates: true,
-    })
-  }
+async function dispatchPaidOrder(client: DbClient, orderId: string) {
+  await client.job.createMany({ data: [{ id: id('job_'), orderId }], skipDuplicates: true })
 }
-export async function accessibleOrder(user: User | null, browser: string, orderId: string) {
+async function findAccessibleOrder(user: User | null, browser: string, orderId: string) {
   const order = await db.order.findFirst({
     where: {
       id: orderId,
       OR: [...(user ? [{ userId: user.id }] : []), { userId: null, guestBrowserDigest: browser }],
     },
+    include: {
+      quote: { select: { expiresAt: true, upstreamOrigin: true, upstreamQuoteId: true } },
+    },
   })
   if (!order) throw new ApiError(404, '未找到订单，请使用联系邮箱登录，或使用下单时的浏览器')
-  return paymentOrderView(order)
+  return order
+}
+export async function accessibleOrder(user: User | null, browser: string, orderId: string) {
+  return paymentOrderView(await findAccessibleOrder(user, browser, orderId))
+}
+export async function buyerOrder(user: User | null, browser: string, orderId: string) {
+  const record = await findAccessibleOrder(user, browser, orderId)
+  return {
+    ...orderView(record),
+    paymentAttempted: record.paymentAttempted,
+    paymentExpiresAt:
+      !demo && record.status === 'unpaid' && record.quote?.upstreamQuoteId
+        ? record.quote.expiresAt.toISOString()
+        : undefined,
+  }
 }
 export async function cancelOrder(user: User | null, browser: string, orderId: string) {
   return transaction(async (client) => {
@@ -779,22 +508,6 @@ export async function cancelOrder(user: User | null, browser: string, orderId: s
     if (order.balanceAmount > 0)
       await walletChange(client, order.userId!, order.balanceAmount, 'refund', order.id)
     await client.order.update({ where: { id: order.id }, data: { status: 'cancelled' } })
-    if (order.quoteId) {
-      await client.inventory.updateMany({
-        where: {
-          status: 'reserved',
-          quotes: {
-            some: { id: order.quoteId },
-            none: { order: { status: { not: 'cancelled' } } },
-          },
-        },
-        data: { status: 'available', reservedUntil: null },
-      })
-      await client.quote.updateMany({
-        where: { id: order.quoteId },
-        data: { preflightToken: null },
-      })
-    }
     await releaseCouponOrder(client, order.id)
     return { cancelled: true }
   })
@@ -805,9 +518,25 @@ export async function paymentInfo(
   clientIP: string,
   browser = '',
 ) {
-  const order = await accessibleOrder(user, browser, orderId)
+  const record = await findAccessibleOrder(user, browser, orderId)
+  const order = paymentOrderView(record)
   if (order.status === 'cancelled') throw new ApiError(409, '订单已取消')
   if (order.status !== 'unpaid') return { paid: true }
+  const deadline = !demo ? record.quote?.expiresAt : undefined
+  if (!demo && order.quoteId) {
+    if (
+      !record.quote?.upstreamQuoteId ||
+      record.quote.upstreamOrigin !== misebakoOrigin() ||
+      !deadline ||
+      deadline.getTime() - Date.now() < 1000
+    )
+      throw new ApiError(
+        409,
+        order.paymentAttempted
+          ? '报价已过期或已变更。请勿付款；如已支付，请在原订单联系支持。'
+          : '报价已过期或已变更，请取消此单并重新询价',
+      )
+  }
   if (demo && order.paymentAttempted) return { demo: true }
   if (order.paymentUrl) return { paymentUrl: order.paymentUrl }
   const claimed = await db.order.updateMany({
@@ -818,8 +547,10 @@ export async function paymentInfo(
     throw new ApiError(409, '支付单正在创建或结果待核对，请保留原订单并联系支持，不要重复付款')
   await confirmCouponOrderPaid(db, order.id)
   if (demo) return { demo: true }
-  const payment = await createPayment(order, clientIP)
+  const payment = await createPayment(order, clientIP, deadline)
   await savePaymentLocation(order.id, payment.paymentId, payment.paymentUrl)
+  if (deadline && deadline.getTime() <= Date.now())
+    throw new ApiError(409, '报价已过期，请勿付款；如已支付，请在原订单联系支持')
   return { paymentUrl: payment.paymentUrl }
 }
 export async function acceptPayment(provider: string, revision: string | null, receipt: Receipt) {
@@ -873,11 +604,7 @@ export async function acceptPayment(provider: string, revision: string | null, r
         data: { status: 'processing', paymentId: receipt.transactionId },
       })
       await confirmCouponOrderPaid(client, order.id)
-      const stored =
-        order.fulfillmentStatus === 'awaiting_procurement'
-          ? await client.quote.findUniqueOrThrow({ where: { id: order.quoteId! } })
-          : null
-      await dispatchPaidOrder(client, order.id, stored ? quoteView(stored) : undefined)
+      await dispatchPaidOrder(client, order.id)
     }
   })
 }
@@ -909,16 +636,6 @@ export async function completeOrderInTransaction(client: DbClient, record: Order
     data: { status: 'completed', completedAt: await databaseNow(client) },
   })
   await markCouponOrderRedeemed(client, order.id)
-  if (order.quoteId) {
-    await client.inventory.updateMany({
-      where: { quotes: { some: { id: order.quoteId } } },
-      data: { status: 'consumed', reservedUntil: null },
-    })
-    await client.quote.updateMany({
-      where: { id: order.quoteId },
-      data: { preflightToken: null },
-    })
-  }
   const user = order.userId ? await client.user.findUnique({ where: { id: order.userId } }) : null
   const inviterId = order.inviterId || (order.buyerKey ? null : user?.invitedBy)
   if (inviterId && order.rateBps > 0) {
@@ -1325,7 +1042,7 @@ export async function adminData(
                 : section === 'risk'
                   ? await db.riskEvent.count()
                   : 0
-  const [users, allProducts, orders, commissions, withdrawals, conf, log, stock, integrations] =
+  const [users, allProducts, orders, commissions, withdrawals, conf, log, integrations] =
     await Promise.all([
       db.user
         .findMany({
@@ -1342,13 +1059,12 @@ export async function adminData(
             ),
           ),
         ),
-      products(true),
+      can('products:read') ? products(true).catch(() => null) : [],
       db.order
         .findMany({
           orderBy,
           where: orderWhere,
           ...window(['orders', 'wallet'].includes(section)),
-          include: releaseRelations,
         })
         .then((records) => records.map(adminOrderView)),
       db.commission
@@ -1361,32 +1077,8 @@ export async function adminData(
       db.audit
         .findMany({ orderBy, ...window(section === 'audit', 100) })
         .then((records) => records.map(auditView)),
-      db.inventory.groupBy({
-        by: ['productId', 'batchId', 'status'],
-        where: {
-          OR: [
-            { status: { in: ['reserved', 'consumed'] } },
-            { enabled: true, OR: [{ batchId: null }, { batch: { enabled: true } }] },
-          ],
-        },
-        _count: { _all: true },
-      }),
       actor.permissions.includes('integrations:read') ? integrationViews() : Promise.resolve([]),
     ])
-  const totals = new Map<string, AdminData['inventory'][number]>()
-  for (const item of stock) {
-    const total = totals.get(item.productId) ?? {
-      productId: item.productId,
-      available: 0,
-      reserved: 0,
-      consumed: 0,
-    }
-    if (item.status === 'available' || item.status === 'reserved' || item.status === 'consumed')
-      total[item.status] += item._count._all
-    totals.set(item.productId, total)
-  }
-  const inventory = [...totals.values()]
-  const { brandLogo: _logo, upgradePricing: _pricing, ...publicSettings } = conf
   let overview: AdminData['overview']
   if (section === 'overview') {
     const [userCount, paidPurchases, completedPurchaseCount, attentionOrderCount, dailyRevenue] =
@@ -1409,13 +1101,7 @@ export async function adminData(
               where: {
                 OR: [
                   { status: { in: ['failed', 'needs_session'] } },
-                  { fulfillmentResolution: { path: ['conflict'], not: Prisma.AnyNull } },
-                  {
-                    status: 'processing',
-                    fulfillmentStatus: {
-                      in: ['requires_action', 'uncertain', 'redemption_conflict'],
-                    },
-                  },
+                  { status: 'processing', fulfillmentStatus: 'review' },
                 ],
               },
             })
@@ -1440,7 +1126,8 @@ export async function adminData(
     funnel: can('orders:read') ? await funnelReport() : undefined,
     exchangeRate: can('settings:read') ? await exchangeRateStatus() : undefined,
     users: can('users:read') ? users : [],
-    products: can('products:read') ? allProducts : [],
+    products: allProducts ?? [],
+    catalogUnavailable: allProducts === null,
     orders: can('orders:read')
       ? orders
       : can('wallet:read')
@@ -1451,12 +1138,12 @@ export async function adminData(
                 o.balanceAmount > 0 ||
                 (o.status === 'refunded' && o.refund?.destination === 'wallet'),
             )
-            .map((order) => ({ ...order, inventoryReleaseRounds: undefined }))
+            .map((order) => ({ ...order, upstreamOrderId: undefined }))
         : [],
     coupons: can('coupons:read') ? couponResult.rows : [],
     commissions: can('referral:read') ? commissions : [],
     withdrawals: can('withdrawals:read') ? withdrawals.map(withdrawalView) : [],
-    settings: can('settings:read') ? conf : publicSettings,
+    settings: can('settings:read') ? conf : publicSettingsView(conf),
     audit: can('audit:read') ? log : [],
     riskEvents: can('audit:read')
       ? (await db.riskEvent.findMany({ orderBy, ...window(section === 'risk', 100) })).map(
@@ -1473,7 +1160,6 @@ export async function adminData(
           }),
         )
       : [],
-    inventory: can('products:read') ? inventory : [],
     integrations,
     roles: can('roles:read') ? await db.role.findMany({ orderBy: { id: 'asc' } }) : [],
   }
@@ -1492,11 +1178,6 @@ async function completeRefund(client: DbClient, order: OrderRecord, actor: strin
       refundCompletedAt: await databaseNow(client),
     },
   })
-  if (order.quoteId)
-    await client.quote.updateMany({
-      where: { id: order.quoteId },
-      data: { preflightToken: null },
-    })
   await client.job.updateMany({ where: { orderId: order.id }, data: { done: true } })
   await client.commission.updateMany({ where: { orderId: order.id }, data: { status: 'reversed' } })
   await releaseCouponOrder(client, order.id)
@@ -1549,20 +1230,6 @@ export async function refundFailedOrder(
       return null
     }
     if (input.reconcile) throw new ApiError(409, '尚无待核实的退款，请刷新订单')
-    if (input.round !== orderView(order).refillCount)
-      throw new ApiError(409, '补充记录已更新，请刷新订单后重新核对退款')
-    if (
-      input.destination === 'original' &&
-      !input.automatic &&
-      !input.reserveManual &&
-      canOfferRefill(order)
-    )
-      throw new ApiError(409, '请先锁定手动退款，再到支付渠道打款')
-    if (
-      order.fulfillmentResolution &&
-      orderResolutionSchema.parse(order.fulfillmentResolution).conflict
-    )
-      throw new ApiError(409, '兑换结果冲突，请先核对到账情况，不能发起退款')
     if (input.destination === 'original' && order.externalAmount <= 0)
       throw new ApiError(409, '纯余额订单只能退回站内余额')
     if (input.automatic && order.provider !== 'xorpay')
@@ -1658,9 +1325,7 @@ export async function refundFailedOrder(
       }
     })
   }
-  const order = adminOrderView(
-    await db.order.findUniqueOrThrow({ where: { id: orderId }, include: releaseRelations }),
-  )
+  const order = adminOrderView(await db.order.findUniqueOrThrow({ where: { id: orderId } }))
   return { refunded: order.status === 'refunded', order }
 }
 export async function confirmSession(
@@ -1678,13 +1343,8 @@ export async function confirmSession(
   const initial = await accessibleOrder(user, browser, orderId)
   if (session.user.email.toLowerCase() !== initial.email)
     throw new ApiError(400, '请使用原充值账号的信息')
-  if (['awaiting_procurement', 'procurement_review'].includes(initial.fulfillmentStatus ?? ''))
-    throw new ApiError(409, '本单尚未完成供货，请在到货后提交账号信息')
-  // A lost response to a completed refresh does not require another mutation.
-  if (initial.status === 'processing') return { resumed: true }
-  if (initial.status !== 'needs_session') throw new ApiError(409, '当前订单不需要更新账号信息')
-  if (!demo && !initial.aicdkIntegrationId) throw new ApiError(409, '订单配置需由管理员核对')
-  const binding = demo ? undefined : await resolveAicdk(initial.aicdkIntegrationId!)
+  if (initial.status === 'processing' && initial.fulfillmentStatus !== 'input_update')
+    return { resumed: true }
   await transaction(async (client) => {
     await lockRow(client, 'orders', orderId)
     const record = await client.order.findFirst({
@@ -1695,84 +1355,81 @@ export async function confirmSession(
     })
     if (!record) throw new ApiError(404, '未找到订单')
     const order = paymentOrderView(record)
-    if (order.status === 'processing') return
-    if (order.status !== 'needs_session') throw new ApiError(409, '当前订单不需要更新账号信息')
-    if (binding) {
-      const quoteId = order.quoteId
-      if (!quoteId) throw new ApiError(409, '订单报价需由管理员核对')
-      await lockRow(client, 'quotes', quoteId)
-      const stored = await client.quote.findUnique({ where: { id: quoteId } })
-      if (!stored) throw new ApiError(409, '订单报价需由管理员核对')
-      const quote = quoteView(stored)
-      const requestId = redemptionRequestId(order.id, order.refillCount)
-      let recovered = order.redemptionId
-        ? await getRedemption(order.redemptionId, binding)
-        : await findRedemption(requestId, binding)
-      if (recovered) {
-        validateFulfillment(recovered, quote, requestId)
-        if (recovered.status === 'needs_session') {
-          recovered = await updateAccountSession(
-            recovered.id,
-            session,
-            `${requestId}-session-${secretHash(JSON.stringify(session))}`,
-            binding,
-          )
-          validateFulfillment(recovered, quote, requestId)
-        }
-        if (recovered.version < order.redemptionVersion)
-          throw new ApiError(409, '订单状态正在同步，请稍后重试')
-        await client.order.update({
-          where: { id: order.id },
-          data: {
-            redemptionId: recovered.id,
-            redemptionVersion: recovered.version,
-            fulfillmentStatus: recovered.status,
-          },
-        })
-        await client.quote.update({ where: { id: quote.id }, data: { preflightToken: null } })
-      } else {
-        if (order.submissionAttempted)
-          throw new ApiError(409, '原兑换请求的结果仍待核对，请联系支持，不能重新发起')
-        await lockRow(client, 'inventory', quote.inventoryId)
-        const stock = quote.inventoryId
-          ? await client.inventory.findFirst({
-              where: { id: quote.inventoryId, status: 'reserved' },
-            })
-          : null
-        if (!stock) throw new ApiError(409, '订单库存需由管理员核对')
-        const checked = await preflight(
-          openCredential(stock.code, 'inventory', stock.id),
-          session,
-          binding,
-          fulfillmentBusiness(quote),
-          quote.pricingSnapshot?.fulfillment?.country,
-        )
-        if (checked.status !== 'ready')
-          throw new UpstreamError('PRICE_REFRESH_PENDING', checked.retry_after ?? 2, false)
-        validateFulfillment(checked, quote)
-        await client.order.update({
-          where: { id: order.id },
-          data: {
-            fulfillmentAttempt: { increment: 1 },
-            submissionAttempted: false,
-            ...(order.fulfillmentStatus === 'procured' ? { fulfillmentStatus: null } : {}),
-          },
-        })
-        await client.quote.update({
-          where: { id: quote.id },
-          data: {
-            preflightToken: sealCredential(checked.preflight_token, 'preflight', quote.id),
-            preflightExpiresAt: new Date((await databaseNow(client)).getTime() + 9 * 60_000),
-          },
-        })
-      }
+    if (order.status === 'processing' && order.fulfillmentStatus !== 'input_update') return
+    if (order.status !== 'needs_session' && order.fulfillmentStatus !== 'input_update')
+      throw new ApiError(409, '当前订单不需要更新账号信息')
+    const optionalUpdate =
+      order.status === 'processing' && order.fulfillmentStatus === 'input_update'
+    let nextFulfillmentStatus: string | undefined
+    if (!demo) {
+      nextFulfillmentStatus = await resumeMisebakoOrder(client, record, sessionText, optionalUpdate)
+    } else if (optionalUpdate) {
+      nextFulfillmentStatus = 'pending'
     }
-    await client.order.update({ where: { id: order.id }, data: { status: 'processing' } })
+    await client.order.update({
+      where: { id: order.id },
+      data: {
+        status: 'processing',
+        ...(nextFulfillmentStatus !== undefined
+          ? { fulfillmentStatus: nextFulfillmentStatus }
+          : {}),
+      },
+    })
     await client.job.upsert({
       where: { orderId: order.id },
       create: { id: id('job_'), orderId: order.id },
-      update: { done: false, runAt: await databaseNow(client), lockedUntil: null },
+      update: {
+        done: false,
+        attempts: 0,
+        runAt: await databaseNow(client),
+        lease: null,
+        lockedUntil: null,
+      },
     })
   }, upstreamTransaction)
   return { resumed: true }
+}
+
+async function resumeMisebakoOrder(
+  client: DbClient,
+  order: OrderRecord,
+  session: string,
+  optionalUpdate: boolean,
+) {
+  const quote = order.quoteId
+    ? await client.quote.findUnique({ where: { id: order.quoteId } })
+    : null
+  const snapshot = snapshotSchema.safeParse(quote?.pricingSnapshot).data
+  if (
+    !order.upstreamOrderId ||
+    !quote?.upstreamQuoteId ||
+    quote.upstreamOrigin !== misebakoOrigin() ||
+    !snapshot?.upstreamTotalMinor ||
+    !snapshot.upstreamCurrency
+  )
+    throw new ApiError(409, '无法核对原订单，请联系支持')
+  const expected = {
+    orderId: order.upstreamOrderId,
+    quoteId: quote.upstreamQuoteId,
+    skuId: quote.productId,
+    total: snapshot.upstreamTotalMinor,
+    currency: snapshot.upstreamCurrency,
+  }
+  const receipt = await getMisebakoOrder(order.upstreamOrderId)
+  assertMisebakoReceipt(receipt, expected)
+  if (receipt.needsInput) {
+    if (receipt.needsInput.fieldKey !== 'session') throw new ApiError(409, '此订单需联系支持处理')
+    const submitted = await submitMisebakoCredential(order.upstreamOrderId, session)
+    assertMisebakoReceipt(submitted, expected)
+    return submitted.status.toLowerCase()
+  }
+  if (receipt.inputUpdate) {
+    if (receipt.inputUpdate.fieldKey !== 'session')
+      throw new ApiError(409, '当前订单暂不支持自助更新账号信息')
+    const submitted = await submitMisebakoCredential(order.upstreamOrderId, session)
+    assertMisebakoReceipt(submitted, expected)
+    return submitted.status.toLowerCase()
+  }
+  if (optionalUpdate) throw new MisebakoError('order_not_awaiting_input')
+  return receipt.status.toLowerCase()
 }

@@ -266,51 +266,6 @@ CREATE TABLE integrations (
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE inventory (
-    id text NOT NULL,
-    product_id text NOT NULL,
-    code text NOT NULL,
-    fingerprint text NOT NULL,
-    status text DEFAULT 'available'::text NOT NULL,
-    reserved_until timestamp with time zone,
-    enabled boolean DEFAULT true NOT NULL,
-    batch_id text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    discount_country text,
-    CONSTRAINT inventory_discount_country_check CHECK (((discount_country IS NULL) OR (discount_country ~ '^[a-z]{2}$'::text))),
-    CONSTRAINT inventory_status_check CHECK ((status = ANY (ARRAY['available'::text, 'reserved'::text, 'consumed'::text])))
-);
-
-CREATE TABLE inventory_batches (
-    id text NOT NULL,
-    name text NOT NULL,
-    product_id text NOT NULL,
-    imported_by text NOT NULL,
-    imported integer NOT NULL,
-    duplicates integer DEFAULT 0 NOT NULL,
-    note text DEFAULT ''::text NOT NULL,
-    enabled boolean DEFAULT true NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    discount_country text,
-    CONSTRAINT inventory_batches_discount_country_check CHECK (((discount_country IS NULL) OR (discount_country ~ '^[a-z]{2}$'::text))),
-    CONSTRAINT inventory_batches_duplicates_check CHECK ((duplicates >= 0)),
-    CONSTRAINT inventory_batches_imported_check CHECK ((imported >= 0))
-);
-
-CREATE TABLE inventory_replacements (
-    id text NOT NULL,
-    inventory_id text NOT NULL,
-    integration_id text NOT NULL,
-    state text DEFAULT 'pending'::text NOT NULL,
-    preview jsonb NOT NULL,
-    restore_enabled boolean NOT NULL,
-    replacement_inventory_id text,
-    upstream_replacement_id text,
-    upstream_code_id text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT inventory_replacements_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'review'::text, 'completed'::text])))
-);
-
 CREATE TABLE jobs (
     id text NOT NULL,
     order_id text NOT NULL,
@@ -349,22 +304,17 @@ CREATE TABLE orders (
     payment_id text,
     payment_url text,
     payment_attempted boolean DEFAULT false NOT NULL,
-    redemption_id text,
-    fulfillment_attempt integer DEFAULT 0 NOT NULL,
+    upstream_order_id text UNIQUE,
     failure_reason text,
     contact_email text,
     guest_browser_digest text,
     ip_address text,
-    aicdk_integration_id text,
     balance_amount integer DEFAULT 0 NOT NULL,
     external_amount integer NOT NULL,
     inviter_id text,
     buyer_key text,
     fulfillment_status text,
-    redemption_version integer DEFAULT 0 NOT NULL,
     submission_attempted boolean DEFAULT false NOT NULL,
-    fulfillment_resolution jsonb,
-    refill_history jsonb DEFAULT '[]'::jsonb NOT NULL,
     refund_destination text,
     refund_status text,
     refund_automatic boolean DEFAULT false NOT NULL,
@@ -404,13 +354,12 @@ CREATE TABLE products (
     featured boolean DEFAULT false NOT NULL,
     upgrade boolean DEFAULT false NOT NULL,
     pricing_mode text DEFAULT 'fixed'::text NOT NULL,
-    pricing jsonb,
     price_currency text DEFAULT 'CNY'::text NOT NULL,
     rounding_step integer DEFAULT 100 NOT NULL,
-    CONSTRAINT products_plan_check CHECK ((plan = ANY (ARRAY['go'::text, 'plus'::text, 'pro5'::text, 'pro20'::text, 'promax'::text]))),
-    CONSTRAINT products_price_check CHECK (((price > 0) AND (price <= 100000000))),
+    quote_fields jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT products_price_check CHECK (price BETWEEN 0 AND 100000000),
     CONSTRAINT products_price_currency_check CHECK ((price_currency = ANY (ARRAY['CNY'::text, 'USD'::text]))),
-    CONSTRAINT products_pricing_mode_check CHECK (((upgrade AND (pricing_mode = 'markup'::text)) OR ((NOT upgrade) AND (pricing_mode = 'fixed'::text)))),
+    CONSTRAINT products_pricing_mode_check CHECK (pricing_mode IN ('fixed','input')),
     CONSTRAINT products_rounding_step_check CHECK ((rounding_step = ANY (ARRAY[1, 10, 100, 1000])))
 );
 
@@ -420,18 +369,17 @@ CREATE TABLE quotes (
     product_id text NOT NULL,
     email text NOT NULL,
     amount integer NOT NULL,
-    inventory_id text,
-    preflight_token text,
+    upstream_quote_id text UNIQUE,
+    upstream_price_request_id text UNIQUE,
+    upstream_origin text,
     status text DEFAULT 'ready'::text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    aicdk_integration_id text,
     pricing_snapshot jsonb,
     current_plan text,
     target_plan text,
     analytics_visitor text,
     attribution_source text DEFAULT 'direct'::text NOT NULL,
-    preflight_expires_at timestamp with time zone,
-    CONSTRAINT quotes_amount_check CHECK ((amount > 0))
+    CONSTRAINT quotes_amount_check CHECK (amount > 0 OR (amount = 0 AND status IN ('pending','expired','declined')))
 );
 
 CREATE TABLE rate_limits (
@@ -614,21 +562,6 @@ ALTER TABLE ONLY funnel_events
 ALTER TABLE ONLY integrations
     ADD CONSTRAINT integrations_pkey PRIMARY KEY (id);
 
-ALTER TABLE ONLY inventory_batches
-    ADD CONSTRAINT inventory_batches_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY inventory
-    ADD CONSTRAINT inventory_fingerprint_key UNIQUE (fingerprint);
-
-ALTER TABLE ONLY inventory
-    ADD CONSTRAINT inventory_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY inventory_replacements
-    ADD CONSTRAINT inventory_replacements_inventory_id_key UNIQUE (inventory_id);
-
-ALTER TABLE ONLY inventory_replacements
-    ADD CONSTRAINT inventory_replacements_pkey PRIMARY KEY (id);
-
 ALTER TABLE ONLY jobs
     ADD CONSTRAINT jobs_order_id_key UNIQUE (order_id);
 
@@ -724,14 +657,6 @@ CREATE INDEX funnel_events_date ON funnel_events USING btree (created_at);
 
 CREATE UNIQUE INDEX integrations_active ON integrations USING btree (provider) WHERE (active = true);
 
-CREATE INDEX inventory_batch ON inventory USING btree (batch_id);
-
-CREATE INDEX inventory_batches_created ON inventory_batches USING btree (created_at, id);
-
-CREATE INDEX inventory_discount_availability ON inventory USING btree (product_id, discount_country, enabled, status);
-
-CREATE INDEX inventory_product_availability ON inventory USING btree (product_id, enabled, status);
-
 CREATE INDEX jobs_ready ON jobs USING btree (run_at) WHERE (done = false);
 
 CREATE INDEX orders_buyer ON orders USING btree (buyer_key) WHERE (kind = 'purchase'::text);
@@ -800,29 +725,8 @@ ALTER TABLE ONLY coupons
 ALTER TABLE ONLY email_outbox
     ADD CONSTRAINT email_outbox_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders(id);
 
-ALTER TABLE ONLY inventory
-    ADD CONSTRAINT inventory_batch_id_fkey FOREIGN KEY (batch_id) REFERENCES inventory_batches(id);
-
-ALTER TABLE ONLY inventory_batches
-    ADD CONSTRAINT inventory_batches_product_id_fkey FOREIGN KEY (product_id) REFERENCES products(id);
-
-ALTER TABLE ONLY inventory
-    ADD CONSTRAINT inventory_product_id_fkey FOREIGN KEY (product_id) REFERENCES products(id);
-
-ALTER TABLE ONLY inventory_replacements
-    ADD CONSTRAINT inventory_replacements_integration_id_fkey FOREIGN KEY (integration_id) REFERENCES integrations(id);
-
-ALTER TABLE ONLY inventory_replacements
-    ADD CONSTRAINT inventory_replacements_inventory_id_fkey FOREIGN KEY (inventory_id) REFERENCES inventory(id);
-
-ALTER TABLE ONLY inventory_replacements
-    ADD CONSTRAINT inventory_replacements_replacement_inventory_id_fkey FOREIGN KEY (replacement_inventory_id) REFERENCES inventory(id);
-
 ALTER TABLE ONLY jobs
     ADD CONSTRAINT jobs_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders(id);
-
-ALTER TABLE ONLY orders
-    ADD CONSTRAINT orders_aicdk_integration_id_fkey FOREIGN KEY (aicdk_integration_id) REFERENCES integrations(id);
 
 ALTER TABLE ONLY orders
     ADD CONSTRAINT orders_coupon_id_fkey FOREIGN KEY (coupon_id) REFERENCES coupons(id);
@@ -844,12 +748,6 @@ ALTER TABLE ONLY orders
 
 ALTER TABLE ONLY payment_events
     ADD CONSTRAINT payment_events_order_id_fkey FOREIGN KEY (order_id) REFERENCES orders(id);
-
-ALTER TABLE ONLY quotes
-    ADD CONSTRAINT quotes_aicdk_integration_id_fkey FOREIGN KEY (aicdk_integration_id) REFERENCES integrations(id);
-
-ALTER TABLE ONLY quotes
-    ADD CONSTRAINT quotes_inventory_id_fkey FOREIGN KEY (inventory_id) REFERENCES inventory(id);
 
 ALTER TABLE ONLY quotes
     ADD CONSTRAINT quotes_product_id_fkey FOREIGN KEY (product_id) REFERENCES products(id);
@@ -881,44 +779,6 @@ ALTER TABLE ONLY withdrawals
 ALTER TABLE ONLY withdrawals
     ADD CONSTRAINT withdrawals_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id);
 
-CREATE TABLE stock_mappings (
-    product_id text PRIMARY KEY REFERENCES products(id),
-    purchase_after_payment boolean NOT NULL DEFAULT false,
-    integration_id text NOT NULL REFERENCES integrations(id),
-    upstream_product_id integer NOT NULL CHECK (upstream_product_id > 0),
-    sku_id integer NOT NULL CHECK (sku_id > 0),
-    UNIQUE (integration_id, sku_id)
-);
-
-CREATE TABLE stock_purchases (
-    id text PRIMARY KEY,
-    order_id text UNIQUE REFERENCES orders(id),
-    product_id text NOT NULL REFERENCES products(id),
-    integration_id text NOT NULL REFERENCES integrations(id),
-    upstream_product_id integer NOT NULL CHECK (upstream_product_id > 0),
-    sku_id integer NOT NULL CHECK (sku_id > 0),
-    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 500),
-    CONSTRAINT stock_purchases_order_quantity_check CHECK (order_id IS NULL OR quantity = 1),
-    actor text NOT NULL,
-    state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','polling','received','rejected','review')),
-    upstream_order_id integer,
-    batch_id text UNIQUE REFERENCES inventory_batches(id),
-    last_error text,
-    attempts integer NOT NULL DEFAULT 0,
-    next_run_at timestamptz NOT NULL DEFAULT now(),
-    created_at timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX stock_purchases_state_next_run_at_idx ON stock_purchases(state, next_run_at);
-
-ALTER TABLE inventory_replacements
-  ADD COLUMN order_id text REFERENCES orders(id),
-  ADD COLUMN order_round integer;
-CREATE UNIQUE INDEX inventory_replacements_order_round_key ON inventory_replacements(order_id, order_round);
-
--- Migration ledger (appended 2026-11-19). Records which numbered SQL file under
--- prisma/migrations has been applied. Written only by `bun run db:migrate`;
--- never edited by hand. Kept out of prisma/database-contract.json on purpose:
--- see the follow-up task that adds it to managedTables.
 CREATE TABLE schema_version (
     version integer PRIMARY KEY,
     checksum text NOT NULL,

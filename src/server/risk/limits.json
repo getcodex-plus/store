@@ -98,7 +98,7 @@
             "scene": "\"quote\"",
             "demo": "false",
             "dimension": "\"global\"",
-            "prefix": "\"aicdk:account-check\"",
+            "prefix": "\"misebako:quote\"",
             "limit": "60",
             "seconds": "60",
             "reason": "\"UPSTREAM_ACCOUNT_RATE\"",
@@ -130,14 +130,14 @@
             "required": "true"
           },
           {
-            "_id": "preflight-global",
-            "scene": "\"preflight\"",
+            "_id": "quote-status-browser",
+            "scene": "\"quote-status\"",
             "demo": "",
-            "dimension": "\"global\"",
-            "prefix": "\"aicdk:preflight\"",
-            "limit": "60",
+            "dimension": "\"browser\"",
+            "prefix": "\"quote-status\"",
+            "limit": "90",
             "seconds": "60",
-            "reason": "\"UPSTREAM_PREFLIGHT_RATE\"",
+            "reason": "\"QUOTE_STATUS_RATE\"",
             "mode": "\"enforce\"",
             "required": "true"
           },
@@ -186,18 +186,6 @@
             "limit": "12",
             "seconds": "60",
             "reason": "\"FX_REFRESH_RATE\"",
-            "mode": "\"enforce\"",
-            "required": "true"
-          },
-          {
-            "_id": "inventory-import-user",
-            "scene": "\"inventory-import\"",
-            "demo": "",
-            "dimension": "\"user\"",
-            "prefix": "\"inventory-import\"",
-            "limit": "20",
-            "seconds": "60",
-            "reason": "\"INVENTORY_IMPORT_RATE\"",
             "mode": "\"enforce\"",
             "required": "true"
           },

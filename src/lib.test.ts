@@ -1,14 +1,10 @@
 import { it, expect } from 'vitest'
 import { parseSession, demoSession, normalizeDemoSession } from './lib'
-it('requires a complete session rather than accepting an email alone', () => {
+it('reads the email without imposing a supplier-specific token shape', () => {
   expect(() => parseSession('not json')).toThrow()
-  expect(() =>
-    parseSession(JSON.stringify({ user: { email: 'a@example.com' }, accessToken: 'x' })),
-  ).toThrow('sessionToken')
+  expect(() => parseSession(JSON.stringify({ user: { email: 'not-an-email' } }))).toThrow('邮箱')
   expect(
-    parseSession(
-      JSON.stringify({ user: { email: 'a@example.com' }, accessToken: 'x', sessionToken: 'y' }),
-    ).user.email,
+    parseSession(JSON.stringify({ user: { email: 'a@example.com' }, accessToken: 'x' })).user.email,
   ).toBe('a@example.com')
 })
 it('uses the same session shape in demo and strips extra fields before submission', () => {
@@ -29,5 +25,5 @@ it('uses the same session shape in demo and strips extra fields before submissio
     normalizeDemoSession(JSON.stringify({ ...sample, accessToken: 'not-a-real-token' })),
   ).toThrow('示例 Session')
   expect(() => normalizeDemoSession('not json')).toThrow('JSON')
-  expect(() => normalizeDemoSession(JSON.stringify({ user: sample.user }))).toThrow('不完整')
+  expect(() => normalizeDemoSession(JSON.stringify({ user: sample.user }))).toThrow('示例 Session')
 })

@@ -7,16 +7,17 @@ import { ApiError, demo } from '../../../server/config'
 import { browserDigest, currentUser, requireUser, requireRecent } from '../../../server/auth'
 import {
   accessibleOrder,
+  buyerOrder,
   cancelOrder,
   account,
   adminData,
   audit,
-  completeOrder,
   confirmSession,
   newOrder,
   paymentInfo,
   products,
   quote,
+  readQuote,
   settings,
   withdraw,
   acceptPayment,
@@ -24,30 +25,15 @@ import {
   reviewWithdrawal,
   withdrawalPayoutEstimate,
 } from '../../../server/services'
-import { db, Prisma, transaction } from '../../../server/db'
-import { orderView, settingsData, jsonInput } from '../../../server/data'
+import { db, transaction } from '../../../server/db'
+import { fulfillOrder } from '../../../server/fulfillment'
+import { snapshotSchema } from '../../../server/quotes'
+import { settingsData, jsonInput, publicSettingsView } from '../../../server/data'
 import { databaseNow, lockRow, lockSettings } from '../../../server/database-sql'
 import { normalizeDemoSession } from '../../../lib'
 import { requestExchangeRefresh } from '../../../server/exchange-rates'
 import { decrypt } from '../../../server/crypto'
-import { importInventory } from '../../../server/credential-storage'
-import {
-  changeInventory,
-  inventoryBatches,
-  inventoryChangeSchema,
-  inventoryList,
-  inventoryQuerySchema,
-} from '../../../server/inventory'
 import { integrationSchema, saveIntegration } from '../../../server/integrations/config'
-import {
-  procurementOverview,
-  supplierCatalog,
-  saveStockMapping,
-  removeStockMapping,
-  queueStockPurchase,
-  resyncPaidPurchase,
-} from '../../../server/procurement'
-import type { Product } from '../../../types'
 import { authorize, mayGrant, permissions, type Permission } from '../../../server/rbac'
 import { turnstilePublic } from '../../../server/turnstile'
 import { checkRiskChallenge, checkRiskRate } from '../../../server/risk'
@@ -61,9 +47,6 @@ import { withdrawalChannels } from '../../../withdrawals'
 import { updateAdminUser } from '../../../server/admin-users'
 import { adminQuerySchema } from '../../../server/admin-query'
 import { accountHistory, accountHistoryQuery } from '../../../server/account-history'
-import { resolveOrder } from '../../../server/order-resolution'
-import { refillOrder } from '../../../server/order-refill'
-import { releaseOrderInventory } from '../../../server/order-inventory'
 import { previewCoupon, saveAdminCoupon } from '../../../server/coupons'
 
 export const runtime = 'nodejs'
@@ -72,24 +55,6 @@ const emailSchema = z
   .email()
   .max(254)
   .transform((s) => s.toLowerCase().trim())
-const roundingSchema = z
-  .union([z.literal(1), z.literal(10), z.literal(100), z.literal(1000)])
-  .default(100)
-const productSchema = z.object({
-  id: z.string().regex(/^[a-z\d_-]{1,64}$/),
-  name: z.string().min(1).max(80),
-  subtitle: z.string().max(100),
-  description: z.string().max(500),
-  price: z.number().int().min(1).max(100000000),
-  features: z.array(z.string().min(1).max(100)).min(1).max(8),
-  plan: z.enum(['go', 'plus', 'pro5', 'pro20', 'promax']),
-  enabled: z.boolean(),
-  featured: z.boolean(),
-  upgrade: z.literal(false).default(false),
-  pricingMode: z.literal('fixed').default('fixed'),
-  priceCurrency: z.enum(['CNY', 'USD']).default('CNY'),
-  roundingStep: roundingSchema,
-})
 const limitSchema = z
   .object({
     min: z.number().int().min(1).max(100000000),
@@ -108,18 +73,17 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
     let result: unknown
     if (path === 'bootstrap' && method === 'GET') {
       await browserDigest()
-      const [user, catalog, conf] = await Promise.all([currentUser(), products(), settings()])
-      const {
-        brandLogo: _logo,
-        upgradePricing: _pricing,
-        manualInventoryRelease: _release,
-        ...publicSettings
-      } = conf
+      const [user, catalog, conf] = await Promise.all([
+        currentUser(),
+        products().catch(() => null),
+        settings(),
+      ])
       result = {
         mode: demo ? 'demo' : 'live',
         user,
-        products: catalog,
-        settings: publicSettings,
+        products: catalog ?? [],
+        catalogUnavailable: catalog === null,
+        settings: publicSettingsView(conf),
         turnstile: await turnstilePublic(),
       }
     } else if (path === 'events' && method === 'POST') {
@@ -147,8 +111,11 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       await checkRiskChallenge('purchase', data.turnstileToken)
       const input = z
         .object({
-          productId: z.string().max(64),
+          productId: z.string().min(1).max(128),
           session: z.string().min(1).max(100000),
+          inputs: z
+            .record(z.string().regex(/^[a-z][a-z0-9_]{0,31}$/), z.string().max(65_536))
+            .default({}),
           source: sourceSchema.default('direct'),
           analytics: z.boolean().default(false),
         })
@@ -167,13 +134,23 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
           throw new ApiError(400, (error as Error).message)
         }
       }
-      result = await quote(input.productId, text, browser, {
-        source: input.source,
-        analytics:
-          input.analytics &&
-          request.headers.get('dnt') !== '1' &&
-          request.headers.get('sec-gpc') !== '1',
-      })
+      result = await quote(
+        input.productId,
+        text,
+        browser,
+        {
+          source: input.source,
+          analytics:
+            input.analytics &&
+            request.headers.get('dnt') !== '1' &&
+            request.headers.get('sec-gpc') !== '1',
+        },
+        input.inputs,
+      )
+    } else if (/^quotes\/q_[a-f0-9]{32}$/.test(path) && method === 'GET') {
+      const browser = await browserDigest()
+      await checkRiskRate('quote-status', { browser })
+      result = await readQuote(path.split('/')[1], browser)
     } else if (path === 'coupons/preview' && method === 'POST') {
       const input = z
         .object({
@@ -190,7 +167,6 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       const input = z
         .object({
           quoteId: z.string().optional(),
-          session: z.string().max(100000).optional(),
           amount: z.number().int().min(100).max(1000000).optional(),
           channel: z.enum(['alipay', 'wechat', 'crypto', 'balance']),
           requestKey: z.string().min(16).max(128),
@@ -209,25 +185,16 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       const user = await currentUser()
       const browser = await browserDigest()
       await checkRiskRate('order', { browser, user: user?.id, ip: clientIP(request.headers) })
-      if (!demo && input.quoteId) await checkRiskRate('preflight', {})
       if (input.contactEmail) await checkRiskRate('order-contact', { email: input.contactEmail })
       result = await newOrder(
         user,
         browser,
-        {
-          ...input,
-          session: demo && input.session ? normalizeDemoSession(input.session) : input.session,
-        },
+        input,
         // Keep the full address for the order snapshot, not the /64 rate-limit identity.
         clientIP(request.headers, { ipv6Subnet: 128 }),
       )
     } else if (/^orders\/[^/]+$/.test(path) && method === 'GET') {
-      const order = await accessibleOrder(
-        await currentUser(),
-        await browserDigest(),
-        path.split('/')[1],
-      )
-      result = orderView(await db.order.findUniqueOrThrow({ where: { id: order.id } }))
+      result = await buyerOrder(await currentUser(), await browserDigest(), path.split('/')[1])
     } else if (/^orders\/[^/]+\/cancel$/.test(path) && method === 'POST') {
       result = await cancelOrder(await currentUser(), await browserDigest(), path.split('/')[1])
     } else if (/^orders\/[^/]+\/pay$/.test(path) && method === 'POST') {
@@ -242,26 +209,23 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       if (!demo) throw new ApiError(404, '不存在')
       const user = await currentUser()
       const order = await accessibleOrder(user, await browserDigest(), path.split('/')[1])
+      if (order.kind === 'purchase') {
+        const quote = order.quoteId && (await db.quote.findUnique({ where: { id: order.quoteId } }))
+        if (
+          !quote ||
+          quote.upstreamOrigin ||
+          snapshotSchema.safeParse(quote.pricingSnapshot).data?.mode !== 'demo'
+        )
+          throw new ApiError(409, '仅限演示订单')
+      }
       await acceptPayment(order.provider, null, {
         orderId: order.id,
         transactionId: `demo-${order.id}`,
         amount: order.externalAmount,
         paid: true,
       })
-      if (order.kind === 'purchase') await completeOrder(order.id)
+      if (order.kind === 'purchase') await fulfillOrder(order.id)
       result = { ok: true }
-    } else if (/^orders\/[^/]+\/refill$/.test(path) && method === 'POST') {
-      const user = await currentUser()
-      const browser = await browserDigest()
-      const orderId = path.split('/')[1]
-      await checkRiskRate('session-update', {
-        browser,
-        user: user?.id,
-        ip: clientIP(request.headers),
-      })
-      const order = await accessibleOrder(user, browser, orderId)
-      if (order.canRefill) await checkRiskRate('preflight', {})
-      result = await refillOrder(user, browser, orderId, data)
     } else if (/^orders\/[^/]+\/session$/.test(path) && method === 'POST') {
       const input = z.object({ session: z.string().max(100000) }).parse(data)
       await checkRiskRate('session-update', {
@@ -294,14 +258,7 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       const admin = await requireUser(true)
       const permissionMap: Record<string, Permission> = {
         'admin/integrations': 'integrations:write',
-        'admin/procurement/mapping': 'integrations:write',
-        'admin/procurement/unmap': 'integrations:write',
-        'admin/procurement/orders': 'integrations:write',
-        'admin/procurement/resync': 'integrations:write',
-        'admin/products': 'products:write',
         'admin/coupons': 'coupons:write',
-        'admin/inventory': 'products:write',
-        'admin/inventory/change': 'products:write',
         'admin/settings': 'settings:write',
         'admin/exchange-rates/refresh': 'settings:write',
         'admin/users': 'users:write',
@@ -309,8 +266,6 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
         'admin/withdrawals/estimate': 'withdrawals:write',
         'admin/orders/retry': 'orders:write',
         'admin/orders/refund': 'orders:write',
-        'admin/orders/resolve': 'orders:write',
-        'admin/orders/release-inventory': 'orders:write',
         'admin/roles': 'roles:write',
         'admin/user-roles': 'roles:write',
       }
@@ -321,36 +276,11 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
         if (['integrations:write', 'roles:write', 'withdrawals:write'].includes(required))
           await requireRecent(admin)
       }
-      if (path === 'admin/procurement' || path.startsWith('admin/procurement/')) {
-        authorize(admin, method === 'POST' ? 'products:write' : 'products:read')
-        authorize(admin, 'integrations:read')
-      }
       if (path === 'admin' && method === 'GET')
         result = await adminData(
           admin,
           adminQuerySchema.parse(Object.fromEntries(request.nextUrl.searchParams)),
         )
-      else if (path === 'admin/procurement' && method === 'GET')
-        result = await procurementOverview(
-          Object.fromEntries(request.nextUrl.searchParams),
-        )
-      else if (path === 'admin/procurement/catalog' && method === 'GET')
-        result = await supplierCatalog(
-          z.coerce
-            .number()
-            .int()
-            .min(1)
-            .max(10000)
-            .parse(request.nextUrl.searchParams.get('page') ?? 1),
-        )
-      else if (path === 'admin/procurement/mapping' && method === 'POST')
-        result = await saveStockMapping(data, admin.email)
-      else if (path === 'admin/procurement/unmap' && method === 'POST')
-        result = await removeStockMapping(data, admin.email)
-      else if (path === 'admin/procurement/orders' && method === 'POST')
-        result = await queueStockPurchase(data, admin.email)
-      else if (path === 'admin/procurement/resync' && method === 'POST')
-        result = await resyncPaidPurchase(data, admin.email)
       else if (path === 'admin/coupons' && method === 'POST')
         result = await saveAdminCoupon(admin.email, data, audit)
       else if (path === 'admin/integrations' && method === 'POST')
@@ -408,12 +338,6 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
           await audit(admin.email, '分配用户角色', input.userId, client)
         })
         result = { saved: true }
-      } else if (path === 'admin/orders/release-inventory' && method === 'POST') {
-        await requireRecent(admin)
-        result = await releaseOrderInventory(data, admin.email)
-      } else if (path === 'admin/orders/resolve' && method === 'POST') {
-        await requireRecent(admin)
-        result = await resolveOrder(z.object({ id: z.string() }).parse(data).id, admin.email, data)
       } else if (path === 'admin/orders/refund' && method === 'POST') {
         await requireRecent(admin)
         result = await refundFailedOrder(
@@ -426,21 +350,10 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
         await requestExchangeRefresh()
         await transaction((client) => audit(admin.email, '请求刷新汇率', 'USD_CNY', client))
         result = { queued: true }
-      } else if (path === 'admin/products' && method === 'POST') {
-        const p: Product = productSchema.parse(data)
-        await transaction(async (client) => {
-          if ((await client.product.findUnique({ where: { id: p.id } }))?.upgrade)
-            throw new ApiError(409, '历史升级商品不能重新上架')
-          const record = { ...p, pricing: Prisma.DbNull }
-          await client.product.upsert({ where: { id: p.id }, create: record, update: record })
-          await audit(admin.email, '更新商品', p.id, client)
-        })
-        result = { saved: true }
       } else if (path === 'admin/settings' && method === 'POST') {
         const conf = z
           .object({
             brandName: brandNameSchema.optional(),
-            manualInventoryRelease: z.boolean().optional(),
             brandLogo: brandLogoSchema.optional(),
             rateBps: z.number().int().min(0).max(5000),
             referralTiers: referralTiersSchema.optional(),
@@ -508,41 +421,6 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
           await audit(admin.email, '更新网站设置', 'settings', client)
         })
         result = { saved: true }
-      } else if (path === 'admin/inventory/batches' && method === 'GET') {
-        authorize(admin, 'products:read')
-        result = await inventoryBatches(
-          inventoryQuerySchema.parse(Object.fromEntries(request.nextUrl.searchParams)),
-        )
-      } else if (path === 'admin/inventory' && method === 'GET') {
-        authorize(admin, 'products:read')
-        result = await inventoryList(
-          inventoryQuerySchema.parse(Object.fromEntries(request.nextUrl.searchParams)),
-          admin.permissions.includes('orders:read') || admin.permissions.includes('orders:write'),
-        )
-      } else if (path === 'admin/inventory/change' && method === 'POST') {
-        await requireRecent(admin)
-        await checkRiskRate('inventory-import', { user: admin.id })
-        result = await changeInventory(inventoryChangeSchema.parse(data), admin.email)
-      } else if (path === 'admin/inventory' && method === 'POST') {
-        await requireRecent(admin)
-        await checkRiskRate('inventory-import', { user: admin.id })
-        const input = z
-          .object({
-            productId: z.string().regex(/^[a-z\d_-]{1,64}$/),
-            codes: z.array(z.string().trim().min(8).max(200)).min(1).max(500),
-            batchName: z.string().trim().max(80).default(''),
-            discountCountry: z
-              .string()
-              .trim()
-              .toLowerCase()
-              .regex(/^[a-z]{2}$/)
-              .nullable()
-              .optional(),
-            note: z.string().trim().max(300).default(''),
-            enabled: z.boolean().default(true),
-          })
-          .parse(data)
-        result = await importInventory(input.productId, input.codes, admin.email, input)
       } else if (path === 'admin/users' && method === 'POST') {
         result = await updateAdminUser(admin, data)
       } else if (path === 'admin/withdrawals/estimate' && method === 'POST') {
@@ -565,7 +443,7 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
           if (!order) throw new ApiError(409, '只能重试仍在处理的订单')
           await client.job.updateMany({
             where: { orderId: input.id },
-            data: { done: false, runAt: await databaseNow(client) },
+            data: { done: false, attempts: 0, runAt: await databaseNow(client) },
           })
           await audit(admin.email, '请求重新同步订单', input.id, client)
         })

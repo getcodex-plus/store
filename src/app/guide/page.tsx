@@ -16,18 +16,21 @@ export default function Guide() {
       <h2>1. 选择套餐</h2>
       <p>
         在<Link href="/compare">套餐对比页</Link>
-        查看充值内容、适合的用户与价格。已有订阅时，请先确认账号适用性，不要重复购买。
+        查看服务内容与价格。要更换已有订阅的档位，请选择<Link href="/upgrade">订阅升级</Link>
+        并获取账号报价。
       </p>
       <h2 id="account-info">2. 准备账号信息</h2>
       <p>
-        登录你要充值的 ChatGPT
-        账号，先确认当前登录邮箱就是要充值的账号。本站账号检查需要包含邮箱、accessToken 和
-        sessionToken 的完整会话 JSON。不同登录方式提供的字段可能不同，普通个人资料或仅含 accessToken
-        的内容不能代替完整会话。
+        登录你要充值的 ChatGPT 账号，先确认当前登录邮箱就是要充值的账号。请复制完整的账号会话 JSON，
+        不要只填写邮箱或单独复制某个字段。不同登录方式显示的字段可能不同。
       </p>
       <ol>
         <li>
-          先阅读下方本站提供的操作指引。尚无指引、字段缺失或步骤与当前页面不符时，请联系支持确认，不要自行拼接字段。
+          用同一浏览器打开{' '}
+          <a href="https://chatgpt.com/api/auth/session" target="_blank" rel="noopener noreferrer">
+            ChatGPT 的账号会话页面
+          </a>
+          ，复制完整 JSON；内容缺失时请重新登录，不要自行拼接。
         </li>
         <li>在理解授权用途后，仅将指引要求的完整内容粘贴到本站结算页的“账号会话信息”输入框。</li>
         <li>检查结果显示后核对充值邮箱；邮箱不正确时选择“更换”，不要继续付款。</li>

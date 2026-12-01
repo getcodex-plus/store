@@ -178,12 +178,12 @@ suite('admin history pagination and permission boundaries', () => {
         },
         {
           ...base,
-          id: 'overview-uncertain',
+          id: 'overview-review',
           listAmount: 400,
           amount: 400,
           externalAmount: 400,
           status: 'processing',
-          fulfillmentStatus: 'uncertain',
+          fulfillmentStatus: 'review',
         },
         {
           ...base,

@@ -71,7 +71,7 @@ suite('coupon reservation, concurrency, upgrade floor, and affiliate attribution
           enabled: true,
           featured: false,
           upgrade: true,
-          pricingMode: 'markup',
+          pricingMode: 'input',
         },
       ],
     })
@@ -344,18 +344,16 @@ suite('coupon reservation, concurrency, upgrade floor, and affiliate attribution
     ).rejects.toThrow(/限用|首单|已使用/)
   })
 
-  it('rejects upgrade-only coupons and prevents ordering from a legacy upgrade quote', async () => {
-    await expect(
-      createCoupon({
-        code: 'UPG_BIG',
-        name: '升级大额券（保本）',
-        discountKind: 'fixed',
-        discountValue: 15000, // ¥150 off
-        scopeMode: 'upgrade_only',
-        upgradeProtection: 'cost',
-        enabled: true,
-      }),
-    ).rejects.toThrow()
+  it('accepts upgrade-only coupons without undercutting the confirmed cost floor', async () => {
+    await createCoupon({
+      code: 'UPG_BIG',
+      name: '升级大额券（保本）',
+      discountKind: 'fixed',
+      discountValue: 15000, // ¥150 off
+      scopeMode: 'upgrade_only',
+      upgradeProtection: 'cost',
+      enabled: true,
+    })
     const browser = `browser_upg_${id()}`
     const quote = await createQuoteFixture({
       browser,
@@ -363,10 +361,8 @@ suite('coupon reservation, concurrency, upgrade floor, and affiliate attribution
       amount: 65000,
       targetPlan: 'pro20',
       pricingSnapshot: {
-        mode: 'markup',
-        fxRateBps: 72000,
-        minimumProfit: 1500,
-        providerQuote: { amount_minor: 8000, currency_decimals: 2 },
+        mode: 'demo',
+        costFloor: 57600,
       },
     })
 
@@ -378,8 +374,8 @@ suite('coupon reservation, concurrency, upgrade floor, and affiliate attribution
         contactEmail: `upg-${id()}@example.com`,
         couponCode: 'UPG_BIG',
       }),
-    ).rejects.toThrow('已下架')
-    expect(await db.order.count({ where: { quoteId: quote.id } })).toBe(0)
+    ).resolves.toMatchObject({ amount: 57600, discountAmount: 7400 })
+    expect(await db.order.count({ where: { quoteId: quote.id } })).toBe(1)
   })
 
   it('coordinates allowReferral, affiliate exclusive attribution, self-use block, and refund reversal', async () => {

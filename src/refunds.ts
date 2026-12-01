@@ -11,7 +11,6 @@ export const refundInputSchema = z
     note: z.string().trim().max(1000, '退款备注最多 1000 字').default(''),
     reconcile: z.boolean().default(false),
     reserveManual: z.boolean().default(false),
-    round: z.number().int().nonnegative().default(0),
   })
   .superRefine((input, ctx) => {
     if (

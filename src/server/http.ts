@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ZodError } from 'zod'
 import { ApiError, appUrl, demo, validateRuntime } from './config'
-import { UpstreamError } from './integrations/aicdk'
-import { safeUpstreamError } from './safe-errors'
 
 export const privateResponseHeaders = { 'Cache-Control': 'private, no-store, max-age=0' }
 
@@ -41,7 +39,11 @@ export function guard(request: NextRequest, callback = false) {
 export function failure(error: unknown) {
   if (error instanceof ApiError)
     return NextResponse.json(
-      { error: error.message },
+      {
+        error: error.message,
+        ...(error.details?.code ? { code: error.details.code } : {}),
+        ...(error.details?.fieldKey ? { fieldKey: error.details.fieldKey } : {}),
+      },
       { status: error.status, headers: privateResponseHeaders },
     )
   if (error instanceof ZodError)
@@ -54,16 +56,6 @@ export function failure(error: unknown) {
       { error: '请求格式不正确' },
       { status: 400, headers: privateResponseHeaders },
     )
-  if (error instanceof UpstreamError) {
-    const safe = safeUpstreamError(error)
-    return NextResponse.json(
-      { error: '账号服务暂未完成验证，请稍后重试', code: safe.code },
-      {
-        status: error.status === 429 ? 429 : 503,
-        headers: { ...privateResponseHeaders, 'Retry-After': String(safe.retryAfter) },
-      },
-    )
-  }
   // Avoid logging request bodies, SQL parameters, credentials or provider payloads.
   console.error('Request failed')
   return NextResponse.json(

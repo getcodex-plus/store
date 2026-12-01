@@ -40,6 +40,8 @@ jobs:
       APP_URL: http://127.0.0.1:3000
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -56,6 +58,9 @@ jobs:
 
       - name: 建测试库
         run: psql "$DATABASE_URL" -c 'CREATE DATABASE getgpt_test'
+
+      - name: 验证旧订单保护与 Misebako 迁移
+        run: bun scripts/ci/check-misebako-cutover.ts
 
       - name: 初始化主库
         run: bun --bun scripts/init-database.ts

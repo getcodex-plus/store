@@ -1,7 +1,6 @@
 import { db, transaction } from './db'
 import { id } from './crypto'
-import { safeUpstreamError } from './safe-errors'
-import { UpstreamError } from './integrations/aicdk'
+import { MisebakoError } from './integrations/misebako'
 import { fulfillOrder } from './fulfillment'
 import { deliverOrderEmail } from './notifications'
 import { releaseExpiredCouponOrders } from './coupons'
@@ -33,14 +32,6 @@ export async function tick() {
   await db.authVerification.deleteMany({ where: { expiresAt: { lt: now } } })
   await db.demoMailbox.deleteMany({ where: { expiresAt: { lt: now } } })
   await db.rateLimit.deleteMany({ where: { expiresAt: { lt: now } } })
-  await db.quote.updateMany({
-    where: {
-      expiresAt: { lt: now },
-      preflightToken: { not: null },
-      OR: [{ order: null }, { order: { status: { in: ['completed', 'failed', 'refunded'] } } }],
-    },
-    data: { preflightToken: null },
-  })
   const lease = id('lease_')
   const job = await transaction((client) => claimJob(client, lease))
   if (!job) return false
@@ -60,7 +51,7 @@ export async function tick() {
           runAt: new Date((await databaseNow()).getTime() + (paused ? 60_000 : 5000)),
           lockedUntil: null,
           lastError: null,
-          ...(paused ? { attempts: 0 } : {}),
+          attempts: 0,
         },
       })
       return true
@@ -70,8 +61,7 @@ export async function tick() {
       data: { done: true, lockedUntil: null },
     })
   } catch (error) {
-    const safe = error instanceof UpstreamError ? safeUpstreamError(error) : null
-    const code = safe?.code ?? 'RETRY_PENDING'
+    const code = error instanceof MisebakoError ? error.code : 'RETRY_PENDING'
     // Budget is per order, not per attempt type: a permanent upstream error
     // (deactivated account, delisted product, bad parameters) must eventually
     // become a human task instead of retrying every 5 minutes forever.
@@ -81,7 +71,7 @@ export async function tick() {
     ) {
       return true
     }
-    const wait = safe?.retryAfter ?? Math.min(300, 5 * 2 ** Math.min(job.attempts, 6))
+    const wait = Math.min(300, 5 * 2 ** Math.min(job.attempts, 6))
     await db.job.updateMany({
       where: { id: job.id, lease },
       data: {

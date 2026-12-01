@@ -19,7 +19,7 @@ import {
 import { CopyOutlined, DownOutlined } from '@ant-design/icons'
 import type { AdminCoupon, Product } from '../types'
 import { api, dateTime, money } from '../lib'
-import { formatCouponBenefit, formatCouponScope } from '../coupons'
+import { formatCouponBenefit, formatCouponScope, matchesCouponScope } from '../coupons'
 
 function toDatetimeLocal(iso: string | null | undefined): string {
   if (!iso) return ''
@@ -284,8 +284,8 @@ export function CouponManager({
   return (
     <>
       <Card>
-        <div className="inventory-toolbar">
-          <div className="inventory-status-summary" style={{ marginBottom: 0 }}>
+        <div className="coupon-toolbar">
+          <div className="coupon-status-summary" style={{ marginBottom: 0 }}>
             <span>
               本页启用<strong>{activeOnPage}</strong>
             </span>
@@ -360,6 +360,9 @@ export function CouponManager({
                     <Space wrap size={[4, 4]} style={{ marginTop: 6 }}>
                       {c.firstOrderOnly && <Tag>仅首单</Tag>}
                       {c.requireLogin && <Tag>需登录</Tag>}
+                      {c.scopeMode !== 'recharge_only' && (
+                        <Tag>{c.upgradeProtection === 'none' ? '升级不保本' : '升级成本保护'}</Tag>
+                      )}
                       {!c.allowReferral && !c.affiliateEmail && <Tag>不叠邀请返现</Tag>}
                     </Space>
                   </div>
@@ -463,14 +466,14 @@ export function CouponManager({
                     onClick: () => void copyUrl(`/compare?coupon=${c.code}`, '对比页带券链接'),
                   },
                   ...products
-                    .filter((p) => p.enabled)
+                    .filter((product) => product.enabled && matchesCouponScope(c, product))
                     .slice(0, 6)
                     .map((p) => ({
                       key: `checkout:${p.id}`,
                       label: `直达结算：${p.name}`,
                       onClick: () =>
                         void copyUrl(
-                          `/checkout?product=${p.id}&coupon=${c.code}`,
+                          `/checkout?${new URLSearchParams({ product: p.id, coupon: c.code })}`,
                           `${p.name}带券结算链接`,
                         ),
                     })),
@@ -617,9 +620,24 @@ export function CouponManager({
             <Form.Item name="scopeMode" label="适用套餐范围" rules={[{ required: true }]}>
               <Select
                 options={[
-                  { value: 'all', label: '全站充值套餐通用' },
+                  { value: 'all', label: '直充与订阅升级通用' },
                   { value: 'recharge_only', label: '仅普通直充套餐' },
+                  { value: 'upgrade_only', label: '仅订阅升级服务' },
                   { value: 'products', label: '指定具体套餐' },
+                ]}
+              />
+            </Form.Item>
+            <Form.Item
+              name="upgradeProtection"
+              label="升级优惠底线"
+              extra="使用本次升级报价核算。未设置最低利润时，「保留最低利润」按成本保护。"
+            >
+              <Select
+                disabled={scopeMode === 'recharge_only'}
+                options={[
+                  { value: 'cost', label: '不低于上游成本' },
+                  { value: 'min_profit', label: '保留最低利润' },
+                  { value: 'none', label: '不限制成本底线' },
                 ]}
               />
             </Form.Item>
@@ -636,7 +654,7 @@ export function CouponManager({
                 placeholder="选择一个或多个套餐"
                 options={products.map((p) => ({
                   value: p.id,
-                  label: p.name,
+                  label: `${p.name}${p.upgrade ? '（升级）' : ''}`,
                 }))}
               />
             </Form.Item>

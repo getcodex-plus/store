@@ -4,7 +4,7 @@
 # Why: verify-credentials.ts publishes exit codes intended for restore-drill.sh
 # only (3 = nothing to probe, 4 = key missing, 6 = key file unsafe). restore-drill
 # translates them into its own table. If a workflow called the probe directly,
-# its 3 ("no inventory rows") would collide with restore-drill's 3 ("no dump
+# its 3 ("no integration revisions") would collide with restore-drill's 3 ("no dump
 # found") inside the same CI run, and the two mean opposite things.
 #
 # Design note: a missing/renamed workflow directory must FAIL, not pass. A guard

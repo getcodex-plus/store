@@ -115,7 +115,108 @@ const order = {
   createdAt: new Date().toISOString(),
 }
 
-test('a stopped redemption tells the buyer to contact support instead of waiting for delivery', async ({
+const expiringOrder = {
+  ...order,
+  kind: 'purchase',
+  productName: '订阅升级',
+  productId: 'target:Upgrade',
+}
+
+test('an expired quote with no payment attempt can be cancelled before requesting a fresh quote', async ({
+  page,
+}) => {
+  let cancelled = false
+  await page.route('**/api/orders/o_release_payment', (route) =>
+    route.fulfill({
+      json: {
+        ...expiringOrder,
+        status: cancelled ? 'cancelled' : 'unpaid',
+        paymentAttempted: false,
+        paymentExpiresAt: new Date(Date.now() - 60000).toISOString(),
+      },
+    }),
+  )
+  await page.route('**/api/orders/o_release_payment/cancel', (route) => {
+    cancelled = true
+    return route.fulfill({ json: { cancelled: true } })
+  })
+  await page.goto('/orders/o_release_payment')
+  await expect(page.getByText('尚未发起渠道支付。', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: '获取支付信息' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '重新询价' })).toHaveCount(0)
+  await page.getByRole('button', { name: '取消订单', exact: true }).click()
+  await page
+    .locator('.ant-popconfirm')
+    .getByRole('button', { name: '取消订单', exact: true })
+    .click()
+  await expect(page.getByRole('link', { name: '重新询价' })).toHaveAttribute(
+    'href',
+    '/checkout?product=target%3AUpgrade',
+  )
+})
+
+for (const gatewayReply of ['before', 'after'] as const) {
+  test(`payment links from ${gatewayReply} the cutoff disappear without blocking later confirmation`, async ({
+    page,
+  }) => {
+    const now = new Date()
+    await page.clock.install({ time: now })
+    const expiresAt = new Date(now.getTime() + 120000).toISOString()
+    let status = 'unpaid'
+    let attempted = false
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/api/orders/o_release_payment', (route) =>
+      route.fulfill({
+        json: {
+          ...expiringOrder,
+          status,
+          paymentAttempted: attempted,
+          paymentExpiresAt: expiresAt,
+        },
+      }),
+    )
+    await page.route('**/api/orders/o_release_payment/pay', async (route) => {
+      attempted = true
+      await gate
+      await route.fulfill({ json: { paymentUrl: 'https://pay.example.com/order' } })
+    })
+    await page.goto('/orders/o_release_payment')
+    const obtain = page.getByRole('button', { name: '获取支付信息' })
+    const link = page.getByRole('link', { name: '打开支付页面 ↗' })
+    const qr = page.locator('.payment-area .ant-qrcode')
+    try {
+      await expect(page.locator('time')).toHaveAttribute('datetime', expiresAt)
+      const response = page.waitForResponse('**/api/orders/o_release_payment/pay')
+      await obtain.click()
+      await expect.poll(() => attempted).toBe(true)
+      if (gatewayReply === 'before') {
+        release()
+        await expect(link).toBeVisible()
+        await expect(qr).toBeVisible()
+      }
+      await page.clock.fastForward(120100)
+      await expect(page.getByText('请勿使用此前的支付码或链接')).toBeVisible()
+      release()
+      await response
+      await expect(link).toHaveCount(0)
+      await expect(qr).toHaveCount(0)
+      await expect(obtain).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '取消订单' })).toHaveCount(0)
+      await expect(page.getByRole('link', { name: '重新询价' })).toHaveCount(0)
+      status = 'processing'
+      await page.getByRole('button', { name: '刷新付款状态' }).click()
+      await expect(page.getByRole('heading', { name: '已收到付款，正在为你充值。' })).toBeVisible()
+      await expect(page.getByText('请勿使用此前的支付码或链接')).toHaveCount(0)
+    } finally {
+      release()
+    }
+  })
+}
+
+test('an uncertain delivery tells the buyer to contact support instead of paying again', async ({
   page,
 }) => {
   await page.route('**/api/orders/o_release_payment', (route) =>
@@ -124,12 +225,12 @@ test('a stopped redemption tells the buyer to contact support instead of waiting
         ...order,
         kind: 'purchase',
         status: 'processing',
-        fulfillmentStatus: 'redemption_conflict',
+        fulfillmentStatus: 'review',
       },
     }),
   )
   await page.goto('/orders/o_release_payment')
-  await expect(page.getByRole('heading', { name: '兑换结果需要人工核对。' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '交付结果需要核对。' })).toBeVisible()
   await expect(page.getByText('请保留原订单并联系支持，不要重复下单或付款。')).toBeVisible()
   await expect(page.getByText('正在充值', { exact: true })).toHaveCount(0)
 })

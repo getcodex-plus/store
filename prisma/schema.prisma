@@ -240,78 +240,9 @@ model Integration {
   enabled               Boolean                @default(false)
   active                Boolean                @default(true)
   createdAt             DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
-  aicdkOrders           Order[]                @relation("orders_aicdk_integration_idTointegrations")
   paymentOrders         Order[]                @relation("orders_integration_idTointegrations")
-  quotes                Quote[]
-  inventoryReplacements InventoryReplacement[]
-  stockMappings         StockMapping[]
-  stockPurchases        StockPurchase[]
 
   @@map("integrations")
-}
-
-model Inventory {
-  id                 String                 @id
-  productId          String                 @map("product_id")
-  code               String
-  fingerprint        String                 @unique
-  status             String                 @default("available")
-  enabled            Boolean                @default(true)
-  batchId            String?                @map("batch_id")
-  discountCountry    String?                @map("discount_country")
-  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
-  reservedUntil      DateTime?              @map("reserved_until") @db.Timestamptz(6)
-  product            Product                @relation(fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  quotes             Quote[]
-  batch              InventoryBatch?        @relation(fields: [batchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  replacement        InventoryReplacement?  @relation("ReplacementSource")
-  replacementResults InventoryReplacement[] @relation("ReplacementResult")
-
-  @@index([productId, enabled, status], map: "inventory_product_availability")
-  @@index([productId, discountCountry, enabled, status], map: "inventory_discount_availability")
-  @@index([batchId], map: "inventory_batch")
-  @@map("inventory")
-}
-
-model InventoryReplacement {
-  id                     String      @id
-  inventoryId            String      @unique @map("inventory_id")
-  orderId                String?     @map("order_id")
-  orderRound             Int?        @map("order_round")
-  order                  Order?      @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  integrationId          String      @map("integration_id")
-  state                  String      @default("pending")
-  preview                Json
-  restoreEnabled         Boolean     @map("restore_enabled")
-  replacementInventoryId String?     @map("replacement_inventory_id")
-  upstreamReplacementId  String?     @map("upstream_replacement_id")
-  upstreamCodeId         String?     @map("upstream_code_id")
-  createdAt              DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
-  inventory              Inventory   @relation("ReplacementSource", fields: [inventoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  integration            Integration @relation(fields: [integrationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  replacementInventory   Inventory?  @relation("ReplacementResult", fields: [replacementInventoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-
-  @@unique([orderId, orderRound], map: "inventory_replacements_order_round_key")
-  @@map("inventory_replacements")
-}
-
-model InventoryBatch {
-  stockPurchase   StockPurchase?
-  id              String      @id
-  name            String
-  productId       String      @map("product_id")
-  importedBy      String      @map("imported_by")
-  imported        Int
-  duplicates      Int         @default(0)
-  note            String      @default("")
-  enabled         Boolean     @default(true)
-  discountCountry String?     @map("discount_country")
-  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
-  inventory       Inventory[]
-  product         Product     @relation("InventoryBatches", fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-
-  @@index([createdAt, id], map: "inventory_batches_created")
-  @@map("inventory_batches")
 }
 
 model Job {
@@ -329,7 +260,6 @@ model Job {
 }
 
 model Order {
-  inventoryReleases   InventoryReplacement[]
   id                  String         @id
   userId              String?        @map("user_id")
   quoteId             String?        @unique @map("quote_id")
@@ -356,22 +286,17 @@ model Order {
   paymentId             String?           @map("payment_id")
   paymentUrl            String?           @map("payment_url")
   paymentAttempted      Boolean           @default(false) @map("payment_attempted")
-  redemptionId          String?           @map("redemption_id")
-  fulfillmentAttempt    Int               @default(0) @map("fulfillment_attempt")
+  upstreamOrderId       String?           @unique @map("upstream_order_id")
   failureReason         String?           @map("failure_reason")
   contactEmail          String?           @map("contact_email")
   guestBrowserDigest    String?           @map("guest_browser_digest")
   ipAddress             String?           @map("ip_address")
-  aicdkIntegrationId    String?           @map("aicdk_integration_id")
   balanceAmount         Int               @default(0) @map("balance_amount")
   externalAmount        Int               @map("external_amount")
   inviterId             String?           @map("inviter_id")
   buyerKey              String?           @map("buyer_key")
   fulfillmentStatus     String?           @map("fulfillment_status")
-  redemptionVersion     Int               @default(0) @map("redemption_version")
   submissionAttempted   Boolean           @default(false) @map("submission_attempted")
-  fulfillmentResolution Json?             @map("fulfillment_resolution")
-  refillHistory         Json              @default("[]") @map("refill_history")
   refundDestination     String?           @map("refund_destination")
   refundStatus          String?           @map("refund_status")
   refundAutomatic       Boolean           @default(false) @map("refund_automatic")
@@ -386,14 +311,12 @@ model Order {
   couponRedemption      CouponRedemption?
   emailOutbox           EmailOutbox[]
   job                   Job?
-  aicdkIntegration      Integration?      @relation("orders_aicdk_integration_idTointegrations", fields: [aicdkIntegrationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   paymentIntegration    Integration?      @relation("orders_integration_idTointegrations", fields: [integrationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   inviter               User?             @relation("orders_inviter_idTousers", fields: [inviterId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   product               Product?          @relation(fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   quote                 Quote?            @relation(fields: [quoteId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   user                  User?             @relation("orders_user_idTousers", fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   paymentEvents         PaymentEvent[]
-  stockPurchase         StockPurchase?
   walletEntries         WalletEntry[]
 
   @@index([userId, createdAt(sort: Desc)], map: "orders_user")
@@ -412,9 +335,6 @@ model PaymentEvent {
 }
 
 model Product {
-  stockMapping     StockMapping?
-  stockPurchases   StockPurchase[]
-  inventoryBatches InventoryBatch[] @relation("InventoryBatches")
   id               String           @id
   name             String
   subtitle         String
@@ -426,52 +346,13 @@ model Product {
   featured         Boolean          @default(false)
   upgrade          Boolean          @default(false)
   pricingMode      String           @default("fixed") @map("pricing_mode")
-  pricing          Json?
   priceCurrency    String           @default("CNY") @map("price_currency")
   roundingStep     Int              @default(100) @map("rounding_step")
-  inventory        Inventory[]
+  quoteFields      Json             @default("[]") @map("quote_fields")
   order            Order[]
   quotes           Quote[]
 
   @@map("products")
-}
-
-model StockMapping {
-  productId         String      @id @map("product_id")
-  purchaseAfterPayment Boolean  @default(false) @map("purchase_after_payment")
-  integrationId     String      @map("integration_id")
-  upstreamProductId Int         @map("upstream_product_id")
-  skuId             Int         @map("sku_id")
-  product           Product     @relation(fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  integration       Integration @relation(fields: [integrationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-
-  @@unique([integrationId, skuId])
-  @@map("stock_mappings")
-}
-
-model StockPurchase {
-  id                String          @id
-  orderId           String?         @unique @map("order_id")
-  order             Order?          @relation(fields: [orderId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  productId         String          @map("product_id")
-  integrationId     String          @map("integration_id")
-  upstreamProductId Int             @map("upstream_product_id")
-  skuId             Int             @map("sku_id")
-  quantity          Int
-  actor             String
-  state             String          @default("queued")
-  upstreamOrderId   Int?            @map("upstream_order_id")
-  batchId           String?         @unique @map("batch_id")
-  lastError         String?         @map("last_error")
-  attempts          Int             @default(0)
-  nextRunAt         DateTime        @default(now()) @map("next_run_at") @db.Timestamptz(6)
-  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  product           Product         @relation(fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  integration       Integration     @relation(fields: [integrationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  batch             InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-
-  @@index([state, nextRunAt])
-  @@map("stock_purchases")
 }
 
 model Quote {
@@ -480,20 +361,17 @@ model Quote {
   productId          String       @map("product_id")
   email              String
   amount             Int
-  inventoryId        String?      @map("inventory_id")
-  preflightToken     String?      @map("preflight_token")
+  upstreamQuoteId    String?      @unique @map("upstream_quote_id")
+  upstreamPriceRequestId String?  @unique @map("upstream_price_request_id")
+  upstreamOrigin     String?      @map("upstream_origin")
   status             String       @default("ready")
   expiresAt          DateTime     @map("expires_at") @db.Timestamptz(6)
-  aicdkIntegrationId String?      @map("aicdk_integration_id")
   pricingSnapshot    Json?        @map("pricing_snapshot")
   currentPlan        String?      @map("current_plan")
   targetPlan         String?      @map("target_plan")
   analyticsVisitor   String?      @map("analytics_visitor")
   attributionSource  String       @default("direct") @map("attribution_source")
-  preflightExpiresAt DateTime?    @map("preflight_expires_at") @db.Timestamptz(6)
   order              Order?
-  aicdkIntegration   Integration? @relation(fields: [aicdkIntegrationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  inventory          Inventory?   @relation(fields: [inventoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   product            Product      @relation(fields: [productId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@map("quotes")

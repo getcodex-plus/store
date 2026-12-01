@@ -32,12 +32,8 @@ export function orderStatusLabel(order: Order) {
       text: order.refund?.destination === 'original' ? '已退款' : '已退回钱包',
       color: 'default',
     }
-  if (order.status === 'processing' && order.fulfillmentStatus === 'awaiting_procurement')
-    return { text: '已付款，待供货', color: 'processing' }
-  if (order.status === 'processing' && order.fulfillmentStatus === 'procurement_review')
-    return { text: '供货待核对', color: 'warning' }
-  if (order.status === 'processing' && order.fulfillmentStatus === 'redemption_conflict')
-    return { text: '兑换待核对', color: 'warning' }
+  if (order.status === 'processing' && order.fulfillmentStatus === 'review')
+    return { text: '交付结果待核对', color: 'warning' }
   return statuses[order.status]
 }
 export const channels = {
@@ -50,6 +46,8 @@ export class ApiRequestError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: string,
+    public fieldKey?: string,
   ) {
     super(message)
     this.name = 'ApiRequestError'
@@ -69,13 +67,18 @@ export async function api<T>(
   })
   const result = await response.json()
   if (!response.ok)
-    throw new ApiRequestError(result.error || '请求失败，请稍后重试', response.status)
+    throw new ApiRequestError(
+      result.error || '请求失败，请稍后重试',
+      response.status,
+      typeof result.code === 'string' ? result.code : undefined,
+      typeof result.fieldKey === 'string' ? result.fieldKey : undefined,
+    )
   return result as T
 }
 export function parseSession(input: string): {
   user: { email: string }
-  accessToken: string
-  sessionToken: string
+  accessToken?: unknown
+  sessionToken?: unknown
 } {
   let data
   try {
@@ -91,13 +94,6 @@ export function parseSession(input: string): {
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.user.email)
   )
     throw new Error('缺少有效的账号邮箱，请复制完整信息')
-  if (
-    typeof data.accessToken !== 'string' ||
-    !data.accessToken ||
-    typeof data.sessionToken !== 'string' ||
-    !data.sessionToken
-  )
-    throw new Error('账号信息不完整，需要 accessToken 和 sessionToken')
   if (new TextEncoder().encode(input).length > 100_000)
     throw new Error('账号信息过长，请检查复制内容')
   return data

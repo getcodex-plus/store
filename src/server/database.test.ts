@@ -15,12 +15,11 @@ import { initializeDatabase } from './database-init'
 import { databaseNow, claimJob, claimEmail } from './database-sql'
 import { seedDatabase } from '../../scripts/seed'
 import { id } from './crypto'
-import { userView } from './data'
+import { jsonInput, publicSettingsView, settingsData, userView } from './data'
 import { newOrder } from './services'
 import { defaultReferralTiers } from '../referral'
-import { defaultPlanPrices } from '../pricing'
+import { demoPlanPrices } from '../pricing'
 import { updateCommercialPolicy } from '../../scripts/update-commercial-policy'
-import { jsonInput, settingsData } from './data'
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip
 suite('Prisma schema, clock, seeding and worker invariants', () => {
@@ -54,17 +53,28 @@ suite('Prisma schema, clock, seeding and worker invariants', () => {
   })
 
   it('seeds missing records without overwriting prices, configuration or role changes', async () => {
+    await transaction((client) => seedDatabase(client, false))
+    expect(await db.product.count()).toBe(0)
     await transaction(seedDatabase)
     const original = await db.setting.findUniqueOrThrow({ where: { id: 1 } })
     expect((original.body as Prisma.JsonObject).firstOrderOnly).toBe(false)
     expect((original.body as Prisma.JsonObject).referralTiers).toEqual(defaultReferralTiers)
     expect((original.body as Prisma.JsonObject).rateBps).toBe(300)
-    for (const [plan, price] of Object.entries(defaultPlanPrices))
+    for (const [plan, price] of Object.entries(demoPlanPrices))
       expect((await db.product.findFirstOrThrow({ where: { plan, upgrade: false } })).price).toBe(
         price,
       )
-    expect(settingsData(original.body).upgradePricing).toBeUndefined()
-    expect(await db.product.count({ where: { upgrade: true } })).toBe(0)
+    const storedSettings = { ...settingsData(original.body), internalNote: 'not public' }
+    expect(publicSettingsView(storedSettings)).not.toHaveProperty('internalNote')
+    expect(publicSettingsView(storedSettings)).not.toHaveProperty('brandLogo')
+    expect(await db.product.findFirstOrThrow({ where: { upgrade: true } })).toMatchObject({
+      id: 'upgrade-pro100',
+      pricingMode: 'input',
+      quoteFields: [
+        expect.objectContaining({ key: 'session', type: 'credential' }),
+        expect.objectContaining({ key: 'billing_name', type: 'text', optional: true }),
+      ],
+    })
     await db.product.update({ where: { id: 'plus' }, data: { price: 43210 } })
     await db.setting.update({
       where: { id: 1 },
@@ -86,9 +96,9 @@ suite('Prisma schema, clock, seeding and worker invariants', () => {
     )
   })
 
-  it('rolls out prices and rates while preserving unrelated settings and existing snapshots', async () => {
+  it('rolls out referral rates without overriding catalog prices or previous snapshots', async () => {
     const before = settingsData((await db.setting.findUniqueOrThrow({ where: { id: 1 } })).body)
-    const upgrades = await db.product.findMany({ where: { upgrade: true } })
+    const catalog = await db.product.findMany({ orderBy: { id: 'asc' } })
     const oldOrders = await db.order.findMany()
     const oldQuotes = await db.quote.findMany()
     const oldCommissions = await db.commission.findMany()
@@ -104,14 +114,7 @@ suite('Prisma schema, clock, seeding and worker invariants', () => {
     expect(after.referralTiers?.map(({ rateBps: _, ...tier }) => tier)).toEqual(
       before.referralTiers?.map(({ rateBps: _, ...tier }) => tier),
     )
-    expect(after.upgradePricing).toBeUndefined()
-    for (const [plan, price] of Object.entries(defaultPlanPrices))
-      expect(await db.product.findFirstOrThrow({ where: { plan, upgrade: false } })).toMatchObject({
-        price,
-        priceCurrency: 'CNY',
-        pricingMode: 'fixed',
-      })
-    expect(await db.product.findMany({ where: { upgrade: true } })).toEqual(upgrades)
+    expect(await db.product.findMany({ orderBy: { id: 'asc' } })).toEqual(catalog)
     expect(await db.order.findMany()).toEqual(oldOrders)
     expect(await db.quote.findMany()).toEqual(oldQuotes)
     expect(await db.commission.findMany()).toEqual(oldCommissions)

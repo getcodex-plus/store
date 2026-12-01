@@ -44,9 +44,15 @@ export const adminCouponInputSchema = z
     discountValue: z.number().int().min(1).max(100000000),
     maxDiscountAmount: optionalPositiveInt,
     minAmount: z.number().int().min(0).max(100000000).default(0),
-    scopeMode: z.enum(['all', 'recharge_only', 'products']).default('all'),
+    scopeMode: z.enum(['all', 'recharge_only', 'upgrade_only', 'products']).default('all'),
     productIds: z
-      .array(z.string().regex(/^[a-z\d_-]{1,64}$/))
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(128)
+          .regex(/^[^\p{Cc}]+$/u),
+      )
       .max(50)
       .default([]),
     upgradeProtection: z.enum(['cost', 'min_profit', 'none']).default('cost'),
@@ -128,8 +134,9 @@ export function matchesCouponScope(
   coupon: Pick<Coupon, 'scopeMode' | 'productIds'>,
   product: Pick<Product, 'id' | 'upgrade'>,
 ) {
-  if (product.upgrade || coupon.scopeMode === 'upgrade_only') return false
-  if (coupon.scopeMode === 'all' || coupon.scopeMode === 'recharge_only') return true
+  if (coupon.scopeMode === 'all') return true
+  if (coupon.scopeMode === 'upgrade_only') return product.upgrade
+  if (coupon.scopeMode === 'recharge_only') return !product.upgrade
   return coupon.productIds.includes(product.id)
 }
 
@@ -148,6 +155,7 @@ export function evaluateCouponPrice(
   target: {
     product: Pick<Product, 'id' | 'upgrade'>
     listAmount: number
+    costFloor?: number
   },
 ): Omit<CouponItemPreview, 'productId'> {
   const { product, listAmount } = target
@@ -165,12 +173,12 @@ export function evaluateCouponPrice(
   if (!Number.isSafeInteger(listAmount) || listAmount <= 0) {
     return {
       eligible: false,
-      upgradeDynamic: false,
+      upgradeDynamic: product.upgrade,
       listAmount: 0,
       discountAmount: 0,
       finalAmount: 0,
       costFloorCapped: false,
-      reason: '当前套餐价格待更新',
+      reason: product.upgrade ? '取得账号升级报价后确认优惠' : '当前套餐价格待更新',
     }
   }
   if (listAmount < coupon.minAmount) {
@@ -196,7 +204,9 @@ export function evaluateCouponPrice(
     }
   }
   const rawDiscount = rawCouponDiscount(coupon, listAmount)
-  const maxAllowedDiscount = listAmount - 1
+  const protectedUpgrade = product.upgrade && coupon.upgradeProtection !== 'none'
+  const floor = protectedUpgrade ? (target.costFloor ?? listAmount) : 1
+  const maxAllowedDiscount = Math.max(0, listAmount - Math.max(1, floor))
   const discountAmount = Math.min(rawDiscount, maxAllowedDiscount)
   if (discountAmount <= 0) {
     return {
@@ -205,8 +215,8 @@ export function evaluateCouponPrice(
       listAmount,
       discountAmount: 0,
       finalAmount: listAmount,
-      costFloorCapped: false,
-      reason: '当前订单金额未达到可减免额度',
+      costFloorCapped: protectedUpgrade,
+      reason: protectedUpgrade ? '此报价已达到优惠保护底价' : '当前订单金额未达到可减免额度',
     }
   }
   return {
@@ -215,7 +225,7 @@ export function evaluateCouponPrice(
     listAmount,
     discountAmount,
     finalAmount: listAmount - discountAmount,
-    costFloorCapped: false,
+    costFloorCapped: protectedUpgrade && rawDiscount > maxAllowedDiscount,
   }
 }
 
@@ -241,7 +251,7 @@ export function formatCouponScope(
   const parts: string[] = []
   if (coupon.scopeMode === 'all') parts.push('全站套餐通用')
   else if (coupon.scopeMode === 'recharge_only') parts.push('直充套餐可用')
-  else if (coupon.scopeMode === 'upgrade_only') parts.push('历史升级专用（已停用）')
+  else if (coupon.scopeMode === 'upgrade_only') parts.push('仅限订阅升级')
   else if (productNames?.length) parts.push(`限 ${productNames.join(' / ')}`)
   else parts.push('指定套餐可用')
   if (coupon.minAmount && coupon.minAmount > 0) parts.push(`满 ${money(coupon.minAmount)}`)

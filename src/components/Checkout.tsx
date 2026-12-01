@@ -11,6 +11,7 @@ import {
   Input,
   InputNumber,
   Result,
+  Select,
   Skeleton,
   Space,
   Steps,
@@ -26,10 +27,19 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useBotCheck } from './BotCheck'
 import { useSite } from './Providers'
-import { api, channels, money, parseSession, demoSession, normalizeDemoSession } from '../lib'
-import type { AccountData, Order, Quote } from '../types'
+import {
+  api,
+  ApiRequestError,
+  channels,
+  money,
+  parseSession,
+  demoSession,
+  normalizeDemoSession,
+} from '../lib'
+import type { AccountData, Order, Quote, QuoteField } from '../types'
 import { PaymentOptions, usePaymentChannel } from './PaymentOptions'
 import { paymentLimitError } from '../pricing'
+import { declineFieldKey, quoteFieldError, resolvedQuoteFieldType } from '../quote-fields'
 import { FunnelView } from './FunnelView'
 import { trackFunnel, attributionSource, analyticsAllowed } from '../funnel-client'
 import { normalizeCouponCode, productCouponPreview } from '../coupons'
@@ -39,12 +49,95 @@ export function Checkout() {
   return <CheckoutContent key={productId} productId={productId} />
 }
 
+function QuoteInput({
+  field,
+  value,
+  error,
+  disabled,
+  onChange,
+}: {
+  field: QuoteField
+  value: string
+  error?: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const id = `quote-field-${field.key}`
+  const bound =
+    field.type === 'integer_step'
+      ? [
+          field.min !== undefined && `最少 ${field.min}`,
+          field.max !== undefined && `最多 ${field.max}`,
+          field.step !== undefined && `步长 ${field.step}`,
+        ]
+          .filter(Boolean)
+          .join('，')
+      : ''
+  const label = field.optional ? `${field.label}（选填）` : field.label
+  return (
+    <Form.Item
+      label={label}
+      htmlFor={id}
+      required={!field.optional}
+      validateStatus={error ? 'error' : undefined}
+      help={error || undefined}
+      extra={[field.description, bound].filter(Boolean).join(' · ')}
+    >
+      {field.options ? (
+        <Select
+          id={id}
+          aria-label={field.label}
+          disabled={disabled}
+          allowClear={field.optional}
+          value={value || undefined}
+          options={field.options.map((option) => ({ value: option, label: option }))}
+          onChange={(next) => onChange(next ?? '')}
+        />
+      ) : field.control === 'textarea' ? (
+        <Input.TextArea
+          id={id}
+          disabled={disabled}
+          value={value}
+          rows={3}
+          spellCheck={false}
+          autoComplete="off"
+          maxLength={field.maxLength}
+          placeholder={field.optional ? '选填，留空则使用默认值' : undefined}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <Input
+          id={id}
+          disabled={disabled}
+          value={value}
+          autoComplete="off"
+          placeholder={field.optional ? '选填，留空则使用默认值' : undefined}
+          type={
+            field.type === 'credential'
+              ? 'password'
+              : field.type === 'integer_step'
+                ? 'number'
+                : 'text'
+          }
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          maxLength={field.maxLength}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+    </Form.Item>
+  )
+}
+
 function CheckoutContent({ productId }: { productId: string | null }) {
-  const { data, openLogin, coupon, couponBusy, applyCoupon, clearCoupon } = useSite()
+  const { data, refresh, openLogin, coupon, couponBusy, applyCoupon, clearCoupon } = useSite()
   const bot = useBotCheck('purchase')
   const router = useRouter()
   const { message } = App.useApp()
   const [quote, setQuote] = useState<Quote | null>(null)
+  const [pendingQuote, setPendingQuote] = useState<Quote | null>(null)
+  const [inputs, setInputs] = useState<Record<string, string>>({})
   const [session, setSession] = useState('')
   const [sessionCollapsed, setSessionCollapsed] = useState(false)
   const sessionPreview = useRef<HTMLDivElement>(null)
@@ -56,13 +149,12 @@ function CheckoutContent({ productId }: { productId: string | null }) {
       return ''
     }
   }, [session])
-  // Keep credentials only in this mounted checkout, never URL/storage/server DB.
-  const verifiedSession = useRef<{ quoteId: string; value: string } | null>(null)
   const [contactEmail, setContactEmail] = useState('')
   const [consent, setConsent] = useState(false)
   const [busy, setBusy] = useState(false)
   const { channel, setChannel, paymentAvailable } = usePaymentChannel()
   const [error, setError] = useState('')
+  const [fieldError, setFieldError] = useState<{ key: string; text: string } | null>(null)
   const [requestKey, setRequestKey] = useState('')
   const [walletBalance, setWalletBalance] = useState<number | null>(null)
   const [balanceAmount, setBalanceAmount] = useState(0)
@@ -79,17 +171,54 @@ function CheckoutContent({ productId }: { productId: string | null }) {
   }, [sessionCollapsed])
   useEffect(() => {
     const clear = () => {
-      verifiedSession.current = null
+      setSession('')
+      setInputs({})
     }
     window.addEventListener('pagehide', clear)
-    return () => {
-      clear()
-      window.removeEventListener('pagehide', clear)
-    }
+    return () => window.removeEventListener('pagehide', clear)
   }, [])
   useEffect(() => {
-    if (!quote || Date.parse(quote.expiresAt) <= clock) verifiedSession.current = null
-  }, [quote, clock])
+    if (!pendingQuote) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const check = async () => {
+      try {
+        if (Date.now() >= Date.parse(pendingQuote.expiresAt))
+          throw new ApiRequestError('本次报价请求已过期，请重新验证账号', 410)
+        const result = await api<Quote>(`/quotes/${encodeURIComponent(pendingQuote.id)}`)
+        if (!active) return
+        if (result.status !== 'pending') {
+          setPendingQuote(null)
+          setQuote(result)
+          setError('')
+          setFieldError(null)
+          return
+        }
+      } catch (failure) {
+        if (!active) return
+        if (failure instanceof ApiRequestError && failure.status < 500 && failure.status !== 429) {
+          const targetKey =
+            failure.fieldKey ??
+            declineFieldKey(
+              failure.code,
+              data?.products.find((p) => p.id === productId)?.quoteFields ?? [],
+            )
+          setFieldError(targetKey ? { key: targetKey, text: failure.message } : null)
+          setError(failure.message)
+          setPendingQuote(null)
+          setConsent(false)
+          return
+        }
+        setError('暂时未取得报价结果，正在重试，无需重新提交。')
+      }
+      if (active) timer = setTimeout(() => void check(), 2000)
+    }
+    timer = setTimeout(() => void check(), 1000)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [pendingQuote, data?.products, productId])
   useEffect(() => {
     if (data?.mode === 'demo') setSession((current) => current || demoSession())
   }, [data?.mode])
@@ -112,8 +241,14 @@ function CheckoutContent({ productId }: { productId: string | null }) {
     return () => clearInterval(timer)
   }, [])
   useEffect(() => {
+    if (fieldError) {
+      const targetId =
+        fieldError.key === 'session' ? 'checkout-session' : `quote-field-${fieldError.key}`
+      document.getElementById(targetId)?.focus()
+      return
+    }
     if (error) document.getElementById('checkout-error')?.focus()
-  }, [error])
+  }, [error, fieldError])
 
   // Keep quote-level coupon preview synced when quote or user session changes.
   useEffect(() => {
@@ -123,8 +258,12 @@ function CheckoutContent({ productId }: { productId: string | null }) {
   }, [quote, coupon?.valid, coupon?.code, coupon?.quote?.quoteId, data?.user?.id, applyCoupon])
 
   const product = data?.products.find((p) => p.id === productId)
+  const dynamicPrice = product?.pricingMode === 'input' || product?.upgrade
+  const fields = product?.quoteFields ?? []
+  const sessionField = fields.find((field) => field.key === 'session')
+  const extraFields = fields.filter((field) => field.key !== 'session')
 
-  const itemPreview = product ? productCouponPreview(product, coupon) : null
+  const itemPreview = product && !dynamicPrice ? productCouponPreview(product, coupon) : null
   const quoteCoupon =
     quote && coupon?.valid && coupon.quote?.quoteId === quote.id ? coupon.quote : null
   const discountAmount = quote
@@ -163,9 +302,15 @@ function CheckoutContent({ productId }: { productId: string | null }) {
   if (!product)
     return (
       <Result
-        status="404"
-        title="请选择有效套餐"
-        extra={<Link href="/#plans">返回套餐列表</Link>}
+        status={data.catalogUnavailable ? 'warning' : '404'}
+        title={data.catalogUnavailable ? '商品目录暂时无法加载' : '请选择有效套餐'}
+        extra={
+          data.catalogUnavailable ? (
+            <Button onClick={refresh}>重新加载商品</Button>
+          ) : (
+            <Link href="/#plans">返回套餐列表</Link>
+          )
+        }
       />
     )
 
@@ -203,37 +348,61 @@ function CheckoutContent({ productId }: { productId: string | null }) {
   }
 
   async function verify() {
-    if (!product || !consent) return
+    if (!product || product.priceStatus === 'pending' || !consent || busy || pendingQuote) return
     if (!data?.user && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim())) {
       setError('请填写有效的联系邮箱，用于接收订单通知')
       return
     }
     setBusy(true)
     setError('')
+    setFieldError(null)
     try {
       trackFunnel('verify_started', product.id)
       parseSession(session)
       const submittedSession = data?.mode === 'demo' ? normalizeDemoSession(session) : session
+      for (const field of extraFields) {
+        const invalid = quoteFieldError(field, inputs[field.key] ?? '')
+        if (invalid) {
+          setFieldError({ key: field.key, text: invalid })
+          throw new Error(invalid)
+        }
+      }
+      const submittedInputs = Object.fromEntries(
+        extraFields.flatMap((field) => {
+          const trimmed = (inputs[field.key] ?? '').trim()
+          return field.optional && !trimmed ? [] : [[field.key, trimmed]]
+        }),
+      )
       const result = await api<Quote>('/quotes', {
         productId: product.id,
         turnstileToken: bot.token(),
         session: submittedSession,
+        inputs: submittedInputs,
         source: attributionSource(),
         analytics: analyticsAllowed(),
       })
-      if (coupon?.valid && coupon.code) {
-        await applyCoupon(coupon.code, { quoteId: result.id, silent: true })
-      }
-      verifiedSession.current = { quoteId: result.id, value: submittedSession }
-      setQuote(result)
+      if (result.status === 'pending') setPendingQuote(result)
+      else setQuote(result)
       setBalanceAmount(0)
       setClock(Date.now())
       setSession('')
+      setInputs((previous) =>
+        Object.fromEntries(
+          extraFields
+            .filter((field) => resolvedQuoteFieldType(field) !== 'credential')
+            .flatMap((field) =>
+              Object.hasOwn(previous, field.key) ? [[field.key, previous[field.key]]] : [],
+            ),
+        ),
+      )
       setSessionCollapsed(false)
       setCouponFeedback(null)
       setRequestKey(crypto.randomUUID())
-      message.success('账号检查已完成')
     } catch (e) {
+      if (e instanceof ApiRequestError) {
+        const targetKey = e.fieldKey ?? declineFieldKey(e.code, fields)
+        if (targetKey) setFieldError({ key: targetKey, text: e.message })
+      }
       setError((e as Error).message)
     } finally {
       bot.reset()
@@ -246,12 +415,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
       setError('请填写有效的联系邮箱，用于接收订单通知')
       return
     }
-    if (!quote) return
-    if (data?.mode === 'live' && verifiedSession.current?.quoteId !== quote.id) {
-      setQuote(null)
-      setError('账号信息已清除，请重新检查账号')
-      return
-    }
+    if (!quote || quote.status === 'pending' || busy) return
     if (expired || limitError || paymentUnavailable) {
       setError(
         expired
@@ -280,10 +444,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
         balanceAmount: walletUsed,
         referralCode,
         couponCode: appliedCouponCode,
-        session:
-          verifiedSession.current?.quoteId === quote.id ? verifiedSession.current.value : undefined,
       })
-      verifiedSession.current = null
       router.push(`/orders/${order.id}`)
     } catch (e) {
       const msg = (e as Error).message
@@ -334,6 +495,8 @@ function CheckoutContent({ productId }: { productId: string | null }) {
               ) : (
                 <small className="muted">正在计算本单优惠金额…</small>
               )
+            ) : dynamicPrice ? (
+              <small className="muted">收到账号报价后，再确认本单优惠。</small>
             ) : itemPreview?.eligible ? (
               <small className="coupon-saving-text">
                 预计立省 {money(itemPreview.discountAmount)}，券后 {money(itemPreview.finalAmount)}
@@ -430,7 +593,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
         <ArrowLeftOutlined /> 返回套餐
       </Link>
       <div className="page-title">
-        <h1>确认本次充值</h1>
+        <h1>{product.upgrade ? '确认本次订阅升级' : '确认本次充值'}</h1>
         <p>核对账号与价格后再付款。{!data.user && '无需提前注册。'}</p>
       </div>
       <div className="checkout-progress">
@@ -450,7 +613,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
               <p>
                 {quote
                   ? '请核对联系邮箱、充值账号与应付金额。'
-                  : '填写联系邮箱，再确认需要充值的账号。'}
+                  : '填写联系邮箱，再确认需要服务的账号。'}
               </p>
             </div>
           </div>
@@ -492,7 +655,25 @@ function CheckoutContent({ productId }: { productId: string | null }) {
             <p className="muted mt-24">联系邮箱：{data.user.email}</p>
           )}
 
-          {!quote ? (
+          {pendingQuote ? (
+            <Result
+              status="info"
+              title="正在获取账号报价"
+              subTitle="正在检查账号条件和本次费用。请保留此页面，取得报价前不会扣款。"
+              extra={
+                <Button
+                  onClick={() => {
+                    setPendingQuote(null)
+                    setConsent(false)
+                    setError('')
+                    setFieldError(null)
+                  }}
+                >
+                  更换账号，重新询价
+                </Button>
+              }
+            />
+          ) : !quote ? (
             <>
               <Form layout="vertical" requiredMark={false} disabled={busy}>
                 <div className="session-guide">
@@ -540,16 +721,21 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                   <Form.Item
                     label="账号会话信息（Session）"
                     htmlFor="checkout-session"
+                    validateStatus={fieldError?.key === 'session' ? 'error' : undefined}
+                    help={fieldError?.key === 'session' ? fieldError.text : undefined}
                     extra={
                       data.mode === 'demo'
                         ? '已填入示例 Session，可修改邮箱体验流程；请勿粘贴真实登录凭证。'
-                        : '粘贴完整内容后会显示充值邮箱，供你核对。'
+                        : sessionField?.description || '粘贴完整内容后会显示充值邮箱，供你核对。'
                     }
                   >
                     <Input.TextArea
                       id="checkout-session"
                       value={session}
-                      onChange={(e) => setSession(e.target.value)}
+                      onChange={(e) => {
+                        setSession(e.target.value)
+                        if (fieldError?.key === 'session') setFieldError(null)
+                      }}
                       onPaste={(event) => {
                         const pasted = event.clipboardData.getData('text')
                         try {
@@ -561,15 +747,30 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                         setSession(pasted)
                         setSessionCollapsed(true)
                         setError('')
+                        if (fieldError?.key === 'session') setFieldError(null)
                       }}
                       rows={4}
                       autoComplete="off"
                       spellCheck={false}
+                      maxLength={sessionField?.maxLength}
                       placeholder="在此粘贴完整的账号会话 JSON"
                       aria-label="账号会话信息"
                     />
                   </Form.Item>
                 )}
+                {extraFields.map((field) => (
+                  <QuoteInput
+                    key={field.key}
+                    field={field}
+                    value={inputs[field.key] ?? ''}
+                    error={fieldError?.key === field.key ? fieldError.text : undefined}
+                    disabled={busy}
+                    onChange={(value) => {
+                      setInputs((previous) => ({ ...previous, [field.key]: value }))
+                      if (fieldError?.key === field.key) setFieldError(null)
+                    }}
+                  />
+                ))}
                 <Checkbox checked={consent} onChange={(e) => setConsent(e.target.checked)}>
                   我确认有权使用该账号，知晓会话信息是敏感登录凭证，并同意用于本次验证与充值。
                 </Checkbox>
@@ -580,11 +781,12 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                 size="large"
                 block
                 loading={busy}
-                disabled={!consent}
+                disabled={!consent || product.priceStatus === 'pending'}
                 onClick={verify}
                 className="mt-24"
               >
-                验证账号并确认价格 <ArrowRightOutlined />
+                {product.priceStatus === 'pending' ? '暂不可购买' : '验证账号并确认价格'}{' '}
+                <ArrowRightOutlined />
               </Button>
               <p className="secure-note">
                 <SafetyCertificateOutlined /> 此步仅检查账号与价格，不会扣款
@@ -595,7 +797,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
               <div className="verified-account">
                 <div>
                   <small>
-                    <CheckCircleFilled /> 本次充值账号
+                    <CheckCircleFilled /> 本次服务账号
                   </small>
                   <strong>{quote.email}</strong>
                 </div>
@@ -605,11 +807,24 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                   onClick={() => {
                     setQuote(null)
                     setConsent(false)
+                    setFieldError(null)
                   }}
                 >
                   更换
                 </Button>
               </div>
+              {(product.upgrade || quote.eligibilitySummary || quote.accountMask) && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title={product.upgrade ? `升级目标：${product.name}` : '账号检查结果'}
+                  description={
+                    [quote.accountMask && `账号：${quote.accountMask}`, quote.eligibilitySummary]
+                      .filter(Boolean)
+                      .join(' · ') || '请核对目标套餐、本次总价与报价有效期。'
+                  }
+                />
+              )}
               <p className="tiny muted mt-20">
                 {expired
                   ? '报价已过期，请重新验证账号。'
@@ -626,14 +841,6 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                 </Button>
               </p>
               {couponSection}
-              {quote.purchaseAfterPayment && (
-                <Alert
-                  showIcon
-                  type="info"
-                  title="付款后为本单采购兑换码"
-                  description="到货后需在原订单再次提交同一账号的会话信息，才能开始充值。无需再次付款。"
-                />
-              )}
               <h3 className="mt-24">{externalAmount === 0 ? '使用余额完成付款' : '支付方式'}</h3>
               {externalAmount > 0 && (
                 <PaymentOptions
@@ -716,7 +923,13 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                 block
                 loading={busy}
                 onClick={purchase}
-                disabled={expired || !!limitError || paymentUnavailable || couponBusy}
+                disabled={
+                  expired ||
+                  !!limitError ||
+                  paymentUnavailable ||
+                  couponBusy ||
+                  (!!coupon?.valid && !quoteCoupon)
+                }
               >
                 {`确认订单 · ${money(payableAmount)}`} <ArrowRightOutlined />
               </Button>
@@ -743,11 +956,13 @@ function CheckoutContent({ productId }: { productId: string | null }) {
               </Link>
             </div>
             <h2>{product.name}</h2>
-            <p className="muted">{product.subtitle}</p>
+            <p className="muted">{product.description || product.subtitle}</p>
             <p className="tiny muted">本站按本次订单收费，不自动续扣。</p>
             <div className="summary-price" aria-live="polite" aria-atomic="true">
               {!quote && product.priceStatus === 'pending' ? (
-                '价格更新中'
+                '暂不可购买'
+              ) : !quote && dynamicPrice ? (
+                '按账号报价'
               ) : discountAmount > 0 ? (
                 <>
                   <div>
@@ -767,14 +982,16 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                 money(quote?.amount ?? product.price)
               )}
             </div>
-            <details className="summary-details">
-              <summary>查看套餐内容</summary>
-              <ul>
-                {product.features.map((f) => (
-                  <li key={f}>✓ {f}</li>
-                ))}
-              </ul>
-            </details>
+            {product.features.length > 0 && (
+              <details className="summary-details">
+                <summary>查看套餐内容</summary>
+                <ul>
+                  {product.features.map((f) => (
+                    <li key={f}>✓ {f}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
             <Tag variant="filled" color="default">
               充值到你自己的账号
             </Tag>
@@ -782,7 +999,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
           <div className="checkout-help">
             <h3>已有订阅？</h3>
             <p>请先确认目标套餐，账号检查通过后再付款。不要重复提交相同订单。</p>
-            <Link href="/guide">查看新手指南 →</Link>
+            <Link href="/upgrade">查看订阅升级 →</Link>
           </div>
         </aside>
       </div>

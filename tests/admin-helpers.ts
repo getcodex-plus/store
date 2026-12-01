@@ -3,11 +3,9 @@ import { expect, type Page } from '@playwright/test'
 export async function openAdminPage(page: Page, label: string) {
   const group = (
     {
-      商品管理: '商品与兑换',
-      优惠码管理: '商品与兑换',
-      兑换码管理: '商品与兑换',
-      导入批次: '商品与兑换',
-      订单管理: '商品与兑换',
+      商品目录: '商品与订单',
+      优惠码管理: '商品与订单',
+      订单管理: '商品与订单',
       用户钱包: '资金与返现',
       邀请与返现: '资金与返现',
       提现审核: '资金与返现',

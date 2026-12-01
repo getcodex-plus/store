@@ -32,7 +32,7 @@ PGDATABASE="${PGDATABASE:-getgpt}"
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
 KEEP_MIN="${KEEP_MIN:-3}"
-COUNT_TABLES="${COUNT_TABLES:-users wallets wallet_ledger orders payment_events withdrawals commissions inventory jobs}"
+COUNT_TABLES="${COUNT_TABLES:-users wallets wallet_ledger orders quotes payment_events withdrawals commissions integrations jobs}"
 
 # Dumps carry PII, password hashes and encrypted payout accounts: never world-readable.
 umask 077

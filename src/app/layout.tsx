@@ -16,8 +16,8 @@ export async function generateMetadata(): Promise<Metadata> {
   const { name, logoUrl } = await siteBrand()
   return {
     metadataBase: new URL(siteOrigin()),
-    title: { default: `ChatGPT 充值 · ${name}`, template: `%s · ${name}` },
-    description: '为自己的 GPT 账号充值。先确认账号与价格，再付款，随时查看订单进度。',
+    title: { default: `ChatGPT 充值与升级 · ${name}`, template: `%s · ${name}` },
+    description: '为自己的 ChatGPT 账号充值或升级订阅。先确认账号与报价，再付款并跟踪订单。',
     applicationName: name,
     icons: logoUrl
       ? { icon: logoUrl, apple: logoUrl }

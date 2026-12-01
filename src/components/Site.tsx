@@ -482,6 +482,9 @@ export function SiteHeader() {
               <Link className={path === '/' ? 'active' : ''} href="/#plans">
                 充值套餐
               </Link>
+              <Link className={path === '/upgrade' ? 'active' : ''} href="/upgrade">
+                订阅升级
+              </Link>
               <Link className={path === '/guide' ? 'active' : ''} href="/guide">
                 新手指南
               </Link>
@@ -622,6 +625,7 @@ export function SiteFooter({ supportEmail }: { supportEmail: string }) {
         </div>
         <div className="footer-links">
           <Link href="/compare">套餐对比</Link>
+          <Link href="/upgrade">订阅升级</Link>
           <Link href="/guide">使用指南</Link>
           <Link href="/help/payment">到账与退款</Link>
           {email && <a href={`mailto:${email}`}>联系支持</a>}

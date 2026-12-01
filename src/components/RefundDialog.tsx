@@ -4,8 +4,6 @@ import { Alert, App, Button, Checkbox, Form, Input, Modal, Radio, Tag } from 'an
 import type { AdminOrder } from '../types'
 import { api, channels, dateTime, money, orderStatusLabel } from '../lib'
 import { refundNeedsReview, supportsAutomaticRefund } from '../refunds'
-import { InventoryReleaseAction } from './InventoryReleaseAction'
-import { visibleReleaseRounds } from '../inventory-types'
 
 const providers = {
   xorpay: 'XorPay',
@@ -17,14 +15,10 @@ const providers = {
 
 export function RefundDialog({
   order,
-  canStartRelease,
-  canManageRelease,
   onClose,
   onRefresh,
 }: {
   order: AdminOrder
-  canStartRelease: boolean
-  canManageRelease: boolean
   onClose: () => void
   onRefresh: () => Promise<void>
 }) {
@@ -45,7 +39,6 @@ export function RefundDialog({
     return () => clearInterval(timer)
   }, [order.refund?.status])
   const completed = order.status === 'refunded'
-  const rounds = visibleReleaseRounds(order.inventoryReleaseRounds, canStartRelease)
   const destination = order.refund?.destination ?? (completed ? 'wallet' : draftDestination)
   const started = !!order.refund
   const reconcile = !!order.refund && refundNeedsReview(order.refund, now)
@@ -53,25 +46,20 @@ export function RefundDialog({
   const original = destination === 'original'
   const auto = original && supported && automatic && !started
   const manual = original && !auto
-  const reserveManual = manual && !started && !!order.canRefill
   const manualHold = order.refund?.status === 'review' && !order.refund.automatic
-  const needsNote = (manual && !reserveManual) || reconcile
-  const conflict = !!order.fulfillmentResolution?.conflict && !started
+  const needsNote = manual || reconcile
   const walletAmount = original ? order.balanceAmount : order.amount
   const needsOwner = walletAmount > 0 && !order.userId
   const status = orderStatusLabel(order)
   const submitText = reconcile
     ? '确认渠道已退款并登记'
-    : reserveManual
-      ? '先锁定手动退款'
-      : manual
-        ? '确认已退款并登记'
-        : original
-          ? `确认退款 ${money(order.amount)}`
-          : `确认退回余额 ${money(order.amount)}`
+    : manual
+      ? '确认已退款并登记'
+      : original
+        ? `确认退款 ${money(order.amount)}`
+        : `确认退回余额 ${money(order.amount)}`
   async function submit() {
-    if (busy || waiting || completed || conflict || needsOwner || (needsNote && !note.trim()))
-      return
+    if (busy || waiting || completed || needsOwner || (needsNote && !note.trim())) return
     setBusy(true)
     setError('')
     try {
@@ -81,15 +69,11 @@ export function RefundDialog({
         automatic: auto,
         note,
         reconcile,
-        reserveManual,
-        round: order.refillCount ?? 0,
       })
-      if (reserveManual) setNote('')
       await onRefresh()
       if (result.refunded) {
         message.success(original ? '已退回原支付方式，记录已保存' : '订单金额已退回站内余额')
-        if (!visibleReleaseRounds(result.order.inventoryReleaseRounds, canStartRelease).length)
-          onClose()
+        onClose()
       }
     } catch (e) {
       setError((e as Error).message)
@@ -118,7 +102,7 @@ export function RefundDialog({
               <Button
                 type="primary"
                 loading={busy}
-                disabled={waiting || conflict || needsOwner || (needsNote && !note.trim())}
+                disabled={waiting || needsOwner || (needsNote && !note.trim())}
                 onClick={submit}
               >
                 {waiting ? '等待渠道退款结果' : submitText}
@@ -137,31 +121,6 @@ export function RefundDialog({
         <span>{order.contactEmail}</span>
       </div>
       {error && <Alert className="mb-24" type="error" showIcon title={error} />}
-      {rounds.length > 0 && (
-        <div className="refund-record">
-          <strong>订单卡密</strong>
-          <p>退款不会自动释放卡密。</p>
-          {rounds.map((entry) => (
-            <InventoryReleaseAction
-              key={entry.round}
-              orderId={order.id}
-              entry={entry}
-              canManage={canManageRelease}
-              showRound={rounds.length > 1 || entry.round > 0}
-              onRefresh={onRefresh}
-            />
-          ))}
-        </div>
-      )}
-      {order.fulfillmentResolution?.conflict && (
-        <Alert
-          className="mb-24"
-          type="error"
-          showIcon
-          title="兑换结果存在冲突，请先查看人工处理记录"
-          description="上游结果与人工结论不同，退款前需再次核对账号到账情况和上游记录。"
-        />
-      )}
       {started && !completed && (
         <Alert
           className="mb-24"
@@ -169,7 +128,7 @@ export function RefundDialog({
           showIcon
           title={
             manualHold
-              ? '手动退款已锁定，本单不能再补充'
+              ? '手动退款处理中，请勿重复打款'
               : reconcile
                 ? '退款结果待核实，请勿重复打款'
                 : '正在确认渠道退款结果'
@@ -248,17 +207,15 @@ export function RefundDialog({
         {original && !completed && (
           <Form.Item
             extra={
-              reserveManual
-                ? '此订单可免费补充。先在本站锁定手动退款，收到锁定确认后再去支付渠道操作。'
-                : manualHold
-                  ? '本单已锁定手动退款，请勿重复打款。'
-                  : !supported
-                    ? '此渠道不支持自动退款，请先手动退款，再填写备注登记。'
-                    : started
-                      ? '原退款已经发起，不能再次自动退款。'
-                      : auto
-                        ? '提交后由 XorPay 完成渠道退款，成功后退回原抵扣余额。'
-                        : '请先在支付渠道完成退款，再填写备注登记。'
+              manualHold
+                ? '本单已锁定手动退款，请勿重复打款。'
+                : !supported
+                  ? '此渠道不支持自动退款，请先手动退款，再填写备注登记。'
+                  : started
+                    ? '原退款已经发起，不能再次自动退款。'
+                    : auto
+                      ? '提交后由 XorPay 完成渠道退款，成功后退回原抵扣余额。'
+                      : '请先在支付渠道完成退款，再填写备注登记。'
             }
           >
             <Checkbox

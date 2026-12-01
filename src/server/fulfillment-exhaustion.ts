@@ -17,24 +17,17 @@ export function fulfillmentRetryExhausted(attempts: number) {
 }
 
 // Terminal hand-off after the retry budget is spent. Deliberately does NOT touch
-// money: no wallet refund, no channel refund. The buyer is notified by the
-// existing order_email_outbox trigger the moment status becomes 'failed'; this
-// function must not send mail itself.
+// money: an unavailable supplier may already have accepted or delivered the order.
 export async function exhaustFulfillment(orderId: string, lastError: string, lease: string) {
   return transaction(async (client) => {
     await lockRow(client, 'orders', orderId)
     const order = await client.order.findUnique({
       where: { id: orderId },
-      select: { status: true, fulfillmentStatus: true, contactEmail: true },
+      select: { status: true, contactEmail: true },
     })
     // Idempotent: only a still-in-progress order is moved. completed / refunded /
     // cancelled / already failed are left untouched.
-    if (
-      !order ||
-      order.status !== 'processing' ||
-      order.fulfillmentStatus === 'redemption_conflict'
-    )
-      return false
+    if (!order || order.status !== 'processing') return false
 
     const closed = await client.job.updateMany({
       where: { orderId, lease, done: false },
@@ -45,9 +38,8 @@ export async function exhaustFulfillment(orderId: string, lastError: string, lea
     await client.order.update({
       where: { id: orderId },
       data: {
-        status: 'failed',
         failureReason: 'fulfillment_retry_exhausted',
-        fulfillmentStatus: 'failed',
+        fulfillmentStatus: 'review',
       },
     })
     await client.audit.create({
@@ -58,9 +50,20 @@ export async function exhaustFulfillment(orderId: string, lastError: string, lea
         target: orderId,
       },
     })
-    // The email trigger silently skips orders without contact_email, so without
-    // this line nobody would ever know the buyer was not notified.
-    if (!order.contactEmail)
+    if (order.contactEmail) {
+      const previous = await client.emailOutbox.aggregate({
+        where: { orderId, status: 'review' },
+        _max: { episode: true },
+      })
+      await client.emailOutbox.create({
+        data: {
+          id: id('mail_'),
+          orderId,
+          status: 'review',
+          episode: (previous._max.episode ?? 0) + 1,
+        },
+      })
+    } else {
       await client.audit.create({
         data: {
           id: id('a_'),
@@ -69,6 +72,7 @@ export async function exhaustFulfillment(orderId: string, lastError: string, lea
           target: orderId,
         },
       })
+    }
     return true
   })
 }

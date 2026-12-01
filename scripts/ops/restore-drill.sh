@@ -23,7 +23,7 @@
 #   DRILL_TOLERANCE   allowed row-count difference, for shops with constant writes (default: 0)
 #
 # Exit codes: 0 drill passed, 1 drill failed, 3 no dump found, 4 no counts sidecar,
-#             5 restored but no inventory rows to prove the key against.
+#             5 restored but no integration revisions to prove the key against.
 set -eu
 
 DB_CONTAINER="${DB_CONTAINER:-store-postgres-1}"
@@ -106,8 +106,7 @@ done < "$COUNTS_FILE"
 [ -z "$MISMATCH" ] || fail "row counts differ beyond tolerance ${DRILL_TOLERANCE}:${MISMATCH}"
 
 # Third check: can the credentials actually be opened? Structure + row counts both
-# pass on a backup whose ENCRYPTION_KEY no longer matches — every inventory code
-# would be scrap while the drill printed PASS.
+# pass on a backup whose ENCRYPTION_KEY no longer matches.
 log "probing credentials with ENCRYPTION_KEY from this environment"
 PROBE_STATUS=0
 if [ -n "${APP_IMAGE:-}" ]; then
@@ -122,7 +121,7 @@ fi
 
 case "$PROBE_STATUS" in
   0) ;;
-  3) log "credentials unproven: no inventory rows in this backup — nothing was decrypted"
+  3) log "credentials unproven: no integration revisions in this backup — nothing was decrypted"
      log "RESULT=UNPROVEN $(basename "$DUMP_PATH") restored and counted, but the key was never exercised"
      exit 5 ;;
   1) fail "credential probe: ENCRYPTION_KEY cannot open ciphertext in this backup (wrong key, or rotated after these rows were written)" ;;

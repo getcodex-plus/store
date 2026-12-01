@@ -53,7 +53,7 @@ MAIL=$(q "select coalesce(body->>'supportEmail','') from settings where id=1;")
 if [ -n "$MAIL" ]; then pass "supportEmail = ${MAIL}（部署者自配置项，代理商须改成自己的）"
 else fail "supportEmail 为空：页脚不渲染「联系支持」，/help/payment 显示「请先暂停购买」"; fi
 
-echo "== 2. ENCRYPTION_KEY（丢了 = 历史卡密与提现账户永久解不开；形态：${DEPLOY}）=="
+echo "== 2. ENCRYPTION_KEY（保护支付服务凭证和提现账户；形态：${DEPLOY}）=="
 # 合法来源有四种：环境变量 / .env / ENCRYPTION_KEY_FILE / .data/encryption.key。
 # 但「合法」取决于部署形态——容器化部署里 .data 不是合法来源（只读根文件系统写不进、
 # 打进镜像则随容器重建消失，后果等同换过密钥）。只认其中一种来源会造成「合法部署永远
@@ -136,9 +136,9 @@ esac
 case ",$ACTIVE," in *,gmpay,*|*,xorpay,*|*,epay_v1,*|*,epay_v2,*) STRICT_PAY=1 ;; esac
 payfail() {
   if [ "$STRICT_PAY" = "1" ]; then fail "$1"
-  else warn "$1（当前未启用收款：demo/纯库存站暂不阻塞，转 live 前必须修）"; fi
+  else warn "$1（演示环境暂不阻塞，转 live 前必须修）"; fi
 }
-if [ -z "$ACTIVE" ]; then warn "没有任何启用中的集成（演示/纯库存站可接受，正式收款不可）"
+if [ -z "$ACTIVE" ]; then warn "没有任何启用中的集成，请在正式收款前配置支付"
 else pass "启用中：$ACTIVE"; fi
 
 GMP_URL=$(q "select coalesce(public->>'url','') from integrations where provider='gmpay' and active and enabled limit 1;")
@@ -153,9 +153,19 @@ elif [ -x "$(dirname "$0")/probe-gmpay-impl.sh" ]; then
   esac
 else skip "probe-gmpay-impl.sh 不存在或不可执行"; fi
 
-AICDK=$(q "select count(*) from integrations where provider='aicdk' and active and enabled;")
-[ "$AICDK" = "1" ] && pass "AICDK 已启用（注意：无公开文档，幂等/留存必须按附录 §8 实测）" \
-                    || skip "AICDK 未启用（纯卡密库存模式）"
+if [ "$APP_MODE_VAL" = "live" ]; then
+  for field in MISEBAKO_ORIGIN MISEBAKO_API_KEY MISEBAKO_DIRECT_SKUS; do
+    value="${!field:-}"
+    if [ -z "$value" ] && [ -f .env ]; then
+      value=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?${field}[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 |
+        sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\\1/; s/^'(.*)'$/\\1/")
+    fi
+    if [ -n "$value" ]; then pass "$field 已设置"; else fail "正式模式缺少 $field"; fi
+    unset value
+  done
+else
+  skip "演示环境不调用 Misebako"
+fi
 
 # 渠道开关一致性：settings 里的买家可见渠道开着，就必须有能承接它的 provider
 # 集成（integration() 要求 active + enabled 双真，缺一个就 503）。不查这一条，
@@ -272,68 +282,6 @@ EOF
         fi
       fi ;;
   esac
-fi
-
-echo "== 3.6 本机时钟偏差（采购上游硬线：偏差 > 60 秒 = 401 timestamp_expired）=="
-# Dujiao-Next 的 /api/v1/upstream/* 签名里带 timestamp，服务端按自己的时钟判窗口。
-# 时钟跑偏不表现为「代码 bug」，而是采购全停，报错还叫 timestamp_expired——
-# 很容易被当成签名算法写错。本机历史上真出现过整体偏两天。
-# 判据不依赖本机 NTP 是否配好：直接取任一可达 HTTPS 端点的 Date 响应头比对。
-STRICT36=0
-case "$ACTIVE" in *aicdk*) STRICT36=1 ;; esac
-[ "${PREFLIGHT_STRICT_CLOCK:-0}" = "1" ] && STRICT36=1
-p6fail() {
-  if [ "$STRICT36" = "1" ]; then fail "$1"
-  else warn "$1（当前未启用采购上游：暂不阻塞，启用前必须修）"; fi
-}
-CLOCK_RAW=""
-for CLOCK_URL in "https://www.cloudflare.com" "https://dujiao-next.com"; do
-  CLOCK_RAW=$(curl -sI --max-time 6 "$CLOCK_URL" 2>/dev/null | awk 'BEGIN{IGNORECASE=1}/^date:/{sub(/^date:[ \t]*/,""); print; exit}' | tr -d '\r')
-  [ -n "$CLOCK_RAW" ] && break
-done
-if [ -z "$CLOCK_RAW" ]; then
-  UNVERIFIED=1
-  warn "拿不到任何外部时间（${CLOCK_URL} 无 Date 头）：时钟偏差未验证，联网后重跑或人工 ntpq -p"
-elif ! command -v python3 >/dev/null 2>&1; then
-  UNVERIFIED=1
-  warn "本机无 python3，无法解析 Date 头（${CLOCK_RAW}）：请人工核对时钟"
-else
-  DRIFT=$(python3 - "$CLOCK_RAW" <<'PY'
-import sys, datetime, email.utils
-try:
-    net = email.utils.parsedate_to_datetime(sys.argv[1].strip())
-    if net.tzinfo is None:
-        net = net.replace(tzinfo=datetime.timezone.utc)
-    now = datetime.datetime.now(datetime.timezone.utc)
-    print(int(round((net - now).total_seconds())))
-except Exception:
-    print("")
-PY
-)
-  if [ -z "$DRIFT" ]; then
-    UNVERIFIED=1
-    warn "Date 头解析失败（${CLOCK_RAW}）：请人工核对时钟"
-  else
-    # 结论要能归属到具体机器：Linux 容器的 CLOCK_REALTIME 与宿主机共用内核时钟，
-    # 同机容器不可能各自漂移；真正需要分别验的是「worker 跑在另一台 VM/物理机」。
-    CLOCK_SCOPE="$(hostname 2>/dev/null || echo unknown)"
-    if [ -f /.dockerenv ]; then
-      CLOCK_SCOPE="${CLOCK_SCOPE} 容器内（与宿主机共用内核时钟）"
-    else
-      CLOCK_SCOPE="${CLOCK_SCOPE} 宿主机"
-    fi
-    ABS=${DRIFT#-}
-    if [ "$ABS" -gt 60 ]; then
-      p6fail "本机时钟与外部差 ${DRIFT} 秒（正数=本机慢），超过上游 60 秒硬线：采购下单会全部 401 timestamp_expired；实测于 ${CLOCK_SCOPE}"
-    elif [ "$ABS" -gt 30 ]; then
-      warn "本机时钟与外部差 ${DRIFT} 秒：还没到 60 秒硬线，但已过半，请校时（macOS: sudo sntp -sS time.apple.com）；实测于 ${CLOCK_SCOPE}"
-    else
-      pass "本机时钟与外部差 ${DRIFT} 秒（阈值 60）；实测于 ${CLOCK_SCOPE}"
-      if [ "$DEPLOY" != "container" ] && [ -f compose.prod.yaml ]; then
-        warn "  Web/Worker 若跑在本机容器里无需复验（共用内核时钟）；若跑在**另一台机器或 VM** 上，必须在那台上单独跑一次本脚本"
-      fi
-    fi
-  fi
 fi
 
 echo "== 4. 网站品牌（代理商自托管场景）=="

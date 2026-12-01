@@ -16,7 +16,7 @@ import { db, Prisma } from './db'
 import { id } from './crypto'
 import { tick } from './worker-tasks'
 import { fulfillOrder } from './fulfillment'
-import { UpstreamError } from './integrations/aicdk'
+import { MisebakoError } from './integrations/misebako'
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip
 const mockedFulfill = vi.mocked(fulfillOrder)
@@ -43,7 +43,9 @@ async function createJob(status: string, contactEmail: string | null = 'buyer@ex
     },
   })
   const jobId = id('j_')
-  await db.job.create({ data: { id: jobId, orderId, attempts: 0, runAt: new Date(0), done: false } })
+  await db.job.create({
+    data: { id: jobId, orderId, attempts: 0, runAt: new Date(0), done: false },
+  })
   return { orderId, jobId }
 }
 
@@ -54,7 +56,9 @@ async function runTicks(jobId: string, times: number) {
   // their own jobs queued. Close them so this loop only ever measures our job.
   await testQuery(Prisma.sql`UPDATE jobs SET done = true WHERE done = false AND id <> ${jobId}`)
   for (let i = 0; i < times; i += 1) {
-    await testQuery(Prisma.sql`UPDATE jobs SET run_at = now() - interval '1 second', locked_until = NULL WHERE id = ${jobId}`)
+    await testQuery(
+      Prisma.sql`UPDATE jobs SET run_at = now() - interval '1 second', locked_until = NULL WHERE id = ${jobId}`,
+    )
     await tick()
   }
 }
@@ -74,36 +78,35 @@ suite('fulfillment retry budget', () => {
   })
 
   it('hands the order to a human after the retry budget and stops claiming the job', async () => {
-    mockedFulfill.mockRejectedValue(new UpstreamError('PRODUCT_DISABLED', 1, false))
+    mockedFulfill.mockRejectedValue(new MisebakoError('upstream_unavailable'))
     const { orderId, jobId } = await createJob('processing')
 
     await runTicks(jobId, 20)
 
     const order = await db.order.findUniqueOrThrow({ where: { id: orderId } })
-    expect(order.status).toBe('failed')
+    expect(order.status).toBe('processing')
+    expect(order.fulfillmentStatus).toBe('review')
     expect(order.failureReason).toBe('fulfillment_retry_exhausted')
     const job = await db.job.findUniqueOrThrow({ where: { id: jobId } })
     expect(job.done).toBe(true)
     expect(job.lockedUntil).toBeNull()
-    expect(job.lastError).toBe('PRODUCT_DISABLED')
+    expect(job.lastError).toBe('upstream_unavailable')
 
-    // The buyer email is enqueued by the order_email_outbox trigger. The insert
-    // itself already queued the 'processing' mail, so the point here is that the
-    // hand-off adds exactly one 'failed' mail (the "需要人工协助处理" one).
     const mails = await db.emailOutbox.findMany({ where: { orderId } })
-    expect(mails.filter((mail) => mail.status === 'failed')).toHaveLength(1)
+    expect(mails.filter((mail) => mail.status === 'review')).toHaveLength(1)
+    expect(mails.filter((mail) => mail.status === 'failed')).toHaveLength(0)
     const auditRows = await db.audit.findMany({ where: { target: orderId } })
     expect(auditRows.map((row) => row.action)).toContain('出货重试达上限，转人工')
 
     const callsBefore = mockedFulfill.mock.calls.length
     await runTicks(jobId, 1)
     expect(mockedFulfill.mock.calls.length).toBe(callsBefore)
-    expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe('failed')
-    expect(await db.emailOutbox.count({ where: { orderId, status: 'failed' } })).toBe(1)
+    expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe('processing')
+    expect(await db.emailOutbox.count({ where: { orderId, status: 'review' } })).toBe(1)
   })
 
   it('never turns a completed, refunded or cancelled order into failed', async () => {
-    mockedFulfill.mockRejectedValue(new UpstreamError('PRODUCT_DISABLED', 1, false))
+    mockedFulfill.mockRejectedValue(new MisebakoError('upstream_unavailable'))
     const cases = ['completed', 'refunded', 'cancelled'] as const
     const created = []
     for (const status of cases) created.push({ status, ...(await createJob(status)) })
@@ -130,17 +133,15 @@ suite('fulfillment retry budget', () => {
     expect(job.attempts).toBe(0)
   })
 
-  it('notifies the buyer again when the order fails a second time', async () => {
-    mockedFulfill.mockRejectedValue(new UpstreamError('PRODUCT_DISABLED', 1, false))
+  it('notifies again if reconciliation needs a second manual review', async () => {
+    mockedFulfill.mockRejectedValue(new MisebakoError('upstream_unavailable'))
     const { orderId, jobId } = await createJob('processing')
 
     await runTicks(jobId, 20)
-    expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe('failed')
+    expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).fulfillmentStatus).toBe(
+      'review',
+    )
 
-    // Manual retry: the operator puts the order back into processing and reopens
-    // the job. A second failure must reach the buyer, not be swallowed as a
-    // duplicate of the first one.
-    await db.order.update({ where: { id: orderId }, data: { status: 'processing' } })
     await db.job.update({
       where: { id: jobId },
       data: { done: false, attempts: 0, runAt: new Date(0), lockedUntil: null },
@@ -148,19 +149,21 @@ suite('fulfillment retry budget', () => {
     await runTicks(jobId, 20)
 
     const mails = await db.emailOutbox.findMany({
-      where: { orderId, status: 'failed' },
+      where: { orderId, status: 'review' },
       orderBy: { episode: 'asc' },
     })
     expect(mails.map((mail) => mail.episode)).toEqual([1, 2])
   })
 
   it('records that no email could be sent when the order has no contact address', async () => {
-    mockedFulfill.mockRejectedValue(new UpstreamError('PRODUCT_DISABLED', 1, false))
+    mockedFulfill.mockRejectedValue(new MisebakoError('upstream_unavailable'))
     const { orderId, jobId } = await createJob('processing', null)
 
     await runTicks(jobId, 20)
 
-    expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe('failed')
+    expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).fulfillmentStatus).toBe(
+      'review',
+    )
     expect(await db.emailOutbox.count({ where: { orderId } })).toBe(0)
     const auditRows = await db.audit.findMany({ where: { target: orderId } })
     expect(auditRows.map((row) => row.action)).toContain('通知未发送：缺少联系邮箱')

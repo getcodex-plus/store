@@ -9,10 +9,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     '',
     '/guide',
     '/compare',
+    '/upgrade',
     '/help/payment',
     '/terms',
     '/privacy',
-    ...(await products()).map((p) => `/plans/${p.id}`),
+    ...(await products()).map((product) => `/plans/${encodeURIComponent(product.id)}`),
   ].map((path) => ({
     url: `${origin}${path}`,
   }))

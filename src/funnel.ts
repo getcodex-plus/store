@@ -8,7 +8,11 @@ export const sourceSchema = z.enum(sources)
 export const funnelSchema = z
   .object({
     event: z.enum(clientEvents),
-    productId: z.string().regex(/^[a-z\d_-]{1,64}$/),
+    productId: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[^\p{Cc}]+$/u),
     source: sourceSchema,
   })
   .strict()

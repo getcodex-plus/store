@@ -1,31 +1,31 @@
 # GetCodex Plus Store
 
-**可自托管的 ChatGPT 充值商城，连接上游采购、在线收款与自动兑换。**
+**面向 Misebako 的自托管直充与订阅升级商城。**
 
-作为 [getcodex.plus](https://getcodex.plus) 的下游站点，通过 Dujiao-Next 协议采购兑换码，由 AICDK 完成账号核验与兑换。运营者可以独立设置商品售价、管理库存和处理售后，买家可以游客下单或登录使用钱包。
+正式商品来自 Misebako 中由 `misebako-aicdk` 发布的直充 SKU。本站只调用 Misebako 开放的买家 API；报价、账号适用条件及履约由 Misebako 确认。账户、收款、钱包和售后记录仍由本站管理。
 
 [快速开始](#快速开始) · [生产部署](docs/deployment.md) · [使用文档](#使用文档) · [参与开发](CONTRIBUTING.md) · [版本发布](docs/releasing.md)
 
 ## 功能
 
-- **采购与库存**：SKU 可启用[付款后按单采购](docs/inventory-batches.md#付款后按单采购无需备货)，无需预存兑换码；也支持手动进货、采购进度查询和加密批次管理。
+- **商品与升级**：展示允许销售的直充 SKU；已有订阅的买家可提交账号信息，获取适用于当前账号的升级报价。
 - **购买与支付**：账号核验、限时报价、游客购买、钱包抵扣及混合支付；支持 XorPay、GMPay 和易支付。
-- **兑换与售后**：后台任务提交兑换、同步结果；支持更新账号会话、人工核对、符合条件的原单免费补充和退款处理。
+- **履约与售后**：确认付款后，Worker 按同一订单标识向 Misebako 下单并跟踪结果；需要更新账号信息时在原订单内提交。
 - **营销与返现**：优惠码、带券链接、推广员专属码、可配置邀请等级、收益结算及提现审核。
 - **账号与管理**：邮箱验证码、OPAQUE 密码、Passkey、TOTP、角色权限、业务审计和风控记录。
 - **站点运营**：Resend、Sendflare 或 SMTP 邮件，Turnstile，SEO、可选 GA4 与 Tawk.to 客服。
 
-充值套餐按固定售价、单次订单收款，不自动续扣。新订单不销售订阅差价升级。提现由管理员实际转账后登记；**退款一律由管理员人工处理并登记凭证**（GMPay 厂商无退款接口，本站不注册 XorPay，系统没有自动退款通道）。
+普通购买和订阅升级均按单收款，不自动续扣。升级金额以限时有效的账号报价为准，不使用两个套餐标价相减。提现由管理员实际转账后登记；退款由管理员在后台发起，XorPay 渠道款可选自动原路退回，手动退款需登记凭证。
 
 ## 运行方式
 
 ```text
 买家 → Web 商城 → 支付渠道
           │
-          └── 数据库 ← Worker → Dujiao-Next（采购） / AICDK（兑换）
+          └── 数据库 ← Worker → Misebako（商品、报价与直充订单）
 ```
 
-Web 和 Worker 是两个独立进程，连接同一数据库。进货和兑换由 Worker 主动轮询；支付通过验签后的渠道回调确认。可选的 AICDK 通知仅用于提前唤醒查询。
+Web 和 Worker 是两个独立进程，连接同一数据库。Web 从 Misebako 读取目录、提交账号报价；Worker 原单履约并同步进度。支付通过验签后的渠道回调确认。
 
 技术栈：Next.js 16 App Router、React 19、Ant Design 6、Bun、Prisma 7、PostgreSQL 18 和 Better Auth。需要持久数据库与常驻 Worker，不支持纯静态部署。
 
@@ -57,7 +57,7 @@ bun run worker
 
 在 **后台 → 系统管理 → 网站设置 → 网站品牌** 修改站名、上传 PNG Logo，再点击「保存设置」。未配置时沿用 GetCodex Plus 和内置图标；修改无需重新构建或重启。
 
-默认 `APP_MODE=demo` 仅允许本地访问：模拟支付和兑换，不发送真实邮件，验证码显示在页面。使用 `ADMIN_EMAIL` 对应邮箱登录可体验后台。自动生成的演示密钥保存在 `.data/`。
+默认 `APP_MODE=demo` 仅允许本地访问：使用示例商品，模拟报价、支付与交付，不访问 Misebako，不发送真实邮件。验证码显示在页面。使用 `ADMIN_EMAIL` 对应邮箱登录可体验后台。自动生成的演示密钥保存在 `.data/`。
 
 ## 部署到生产环境
 
@@ -71,11 +71,11 @@ bun run worker
 | [`compose.external.yaml`](compose.external.yaml) | 使用外部数据库，独立运行                        |
 | [`compose.traefik.yaml`](compose.traefik.yaml)   | 叠加接入已有 Traefik 网关                       |
 
-首次镜像发布前从源码构建。生产环境需设置 `APP_MODE=live`、本站 HTTPS 地址和独立密钥，完成管理员初始化及真实渠道联调。网关负责解析代理链，并向应用提供单个客户端 IP。
+生产环境需设置 `APP_MODE=live`、本站 HTTPS 地址、`MISEBAKO_ORIGIN`、`MISEBAKO_API_KEY` 和 `MISEBAKO_DIRECT_SKUS`。将升级 SKU 另行列入 `MISEBAKO_UPGRADE_SKUS`。完成管理员初始化及真实渠道联调；网关负责解析代理链，并向应用提供单个客户端 IP。**从旧版升级须先备份并结清旧订单**，见[数据库切换](docs/database.md#切换到-misebako)。
 
 ## 使用文档
 
-- **订单与售后**：[订单与服务配置](docs/orders-and-services.md) · [采购与库存](docs/inventory-batches.md) · [客服处理](docs/support-playbook.md)
+- **订单与售后**：[Misebako 接入、报价与履约](docs/orders-and-services.md) · [客服处理](docs/support-playbook.md)
 - **店铺运营**：[邀请返现与提现](docs/invitations-and-withdrawals.md) · [风控](docs/risk-control.md) · [SEO 与统计](docs/growth-and-seo.md)
 - **开发与运维**：[开发与测试](docs/development.md) · [数据库维护](docs/database.md) · [生产部署](docs/deployment.md) · [运维手册](docs/ops-runbook.md) · [版本发布](docs/releasing.md)
 

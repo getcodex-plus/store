@@ -32,13 +32,14 @@ hits=$(grep -rn "个工作日" README.md docs/*.md 2>/dev/null \
 if [ -n "${hits}" ]; then printf '%s\n' "${hits}" >&2; fi
 check "无『N 个工作日到账』类退款时效承诺" test -z "${hits}"
 
-# ---- 规则 2：不再对外宣称 XorPay 自动退款（渠道已不注册） ----
-hits=$(grep -rn "XorPay 支持自动\|自动原路退款" README.md docs/*.md || true)
+# ---- 规则 2：不能把管理员发起写成所有渠道款都需手动打款 ----
+hits=$(grep -En '退款.{0,6}(100% 人工|一律.{0,4}人工)' README.md docs/*.md || true)
 if [ -n "${hits}" ]; then printf '%s\n' "${hits}" >&2; fi
-check "无『XorPay 支持自动原路退款』这类失效承诺" test -z "${hits}"
+check "未把所有退款误写为必须手动打款" test -z "${hits}"
 
-# ---- 规则 3：退款必须写明「100% 人工」 ----
-check "客服剧本声明退款 100% 人工" grep -q "退款 100% 人工" "${PLAYBOOK}"
+# ---- 规则 3：说明谁能发起退款、哪些渠道有自动原路能力 ----
+check "客服剧本说明管理员发起退款" grep -q '退款由管理员' "${PLAYBOOK}"
+check "订单说明区分 XorPay 自动原路与手动退款登记" grep -q 'XorPay.*自动原路.*手动.*凭证' docs/orders-and-services.md
 
 # ---- 规则 4：退款时限只维护在巡检说明中 ----
 for threshold in '24 小时' '48 小时'; do

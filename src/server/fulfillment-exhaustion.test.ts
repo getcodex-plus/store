@@ -76,7 +76,7 @@ suite('fulfillment hand-off', () => {
     await cleanupTestDatabase()
   })
 
-  it('moves a stuck order to failed, closes the job and records an audit line', async () => {
+  it('parks an unconfirmed order for review without making it refundable', async () => {
     await db.order.create({ data: paidOrder('o_stuck') })
     await db.job.create({
       data: {
@@ -92,9 +92,9 @@ suite('fulfillment hand-off', () => {
     expect(await exhaustFulfillment('o_stuck', 'UPSTREAM_UNAVAILABLE', 'current')).toBe(true)
 
     const moved = await db.order.findUniqueOrThrow({ where: { id: 'o_stuck' } })
-    expect(moved.status).toBe('failed')
+    expect(moved.status).toBe('processing')
     expect(moved.failureReason).toBe('fulfillment_retry_exhausted')
-    expect(moved.fulfillmentStatus).toBe('failed')
+    expect(moved.fulfillmentStatus).toBe('review')
 
     const job = await db.job.findUniqueOrThrow({ where: { id: 'j_stuck' } })
     expect(job.done).toBe(true)
@@ -126,16 +126,14 @@ suite('fulfillment hand-off', () => {
     expect(audits.map((entry) => entry.action)).toContain('通知未发送：缺少联系邮箱')
   })
 
-  it('queues the buyer email through the outbox trigger', async () => {
+  it('queues a reconciliation notification without sending a failure notice', async () => {
     await db.order.create({ data: paidOrder('o_outbox', { contactEmail: 'buyer@example.com' }) })
     const before = await db.emailOutbox.count({ where: { orderId: 'o_outbox' } })
 
     await db.job.create({ data: { id: 'j_outbox', orderId: 'o_outbox', lease: 'current' } })
     await exhaustFulfillment('o_outbox', 'X', 'current')
 
-    // The status flip is what queues the buyer email; this function never talks
-    // to the mail provider itself. Counting the new outbox episode is the real
-    // boundary — checking for a missing audit line proved nothing either way.
+    expect(await db.emailOutbox.count({ where: { orderId: 'o_outbox', status: 'failed' } })).toBe(0)
     const after = await db.emailOutbox.count({ where: { orderId: 'o_outbox' } })
     expect(after).toBe(before + 1)
   })

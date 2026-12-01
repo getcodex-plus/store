@@ -18,12 +18,7 @@ export interface PaymentOrder extends Order {
   paymentId?: string | null
   paymentUrl?: string | null
   paymentAttempted: boolean
-  redemptionId?: string | null
   quoteId?: string | null
-  fulfillmentAttempt: number
-  aicdkIntegrationId?: string | null
-  redemptionVersion: number
-  submissionAttempted: boolean
 }
 export interface Receipt {
   orderId: string
@@ -32,6 +27,7 @@ export interface Receipt {
   paid: boolean
   channel?: string
 }
+const xorpayMaxExpirySeconds = 1800
 const origin = (value: string) => {
   const trimmed = value.replace(/\/$/, '')
   let parsed: URL
@@ -98,11 +94,19 @@ async function post(url: string, fields: Record<string, string>) {
 export async function createPayment(
   order: PaymentOrder,
   clientIP: string,
+  paymentExpiresAt?: Date,
   resolvedConfig?: Record<string, string>,
 ) {
   if (order.provider === 'balance') throw new ApiError(409, '余额订单无需创建渠道付款')
   const config =
     resolvedConfig ?? (await integration(order.provider, order.integrationId ?? undefined))
+  const remainingSeconds =
+    paymentExpiresAt && Math.floor((paymentExpiresAt.getTime() - Date.now()) / 1000)
+  if (
+    remainingSeconds !== undefined &&
+    (!Number.isFinite(remainingSeconds) || remainingSeconds < 1)
+  )
+    throw new ApiError(409, '报价已过期或即将过期，请勿付款并重新询价')
   const amount = (order.externalAmount / 100).toFixed(2)
   const notify = `${appUrl}/api/payments/notify/${order.provider}/${config.id}`
   if (order.provider === 'xorpay') {
@@ -112,7 +116,7 @@ export async function createPayment(
       price: amount,
       order_id: order.id,
       notify_url: notify,
-      expire: '1800',
+      expire: String(Math.min(xorpayMaxExpirySeconds, remainingSeconds ?? xorpayMaxExpirySeconds)),
     }
     fields.sign = xorpaySignature(
       [fields.name, fields.pay_type, amount, order.id, notify],
@@ -284,7 +288,11 @@ export async function confirmGmpayReceipt(
       cache: 'no-store',
     })
   } catch (error) {
-    return { verdict: 'unreachable', reason: 'check_status_unreachable', facts: { error: String(error) } }
+    return {
+      verdict: 'unreachable',
+      reason: 'check_status_unreachable',
+      facts: { error: String(error) },
+    }
   }
   // A 404 here means the route is missing (wrong gateway/version), which is a
   // configuration failure, not evidence about the payment.
@@ -303,7 +311,12 @@ export async function confirmGmpayReceipt(
   if (body.status_code === 10008)
     return { verdict: 'manual', reason: 'order_not_found', facts: { statusCode: body.status_code } }
   const data = body.data
-  if (!data) return { verdict: 'manual', reason: 'check_status_no_data', facts: { statusCode: body.status_code ?? null } }
+  if (!data)
+    return {
+      verdict: 'manual',
+      reason: 'check_status_no_data',
+      facts: { statusCode: body.status_code ?? null },
+    }
 
   const tradeId = String(data.trade_id ?? '')
   if (tradeId !== receipt.transactionId)
@@ -316,7 +329,10 @@ export async function confirmGmpayReceipt(
   if (status !== 2)
     return {
       verdict: 'manual',
-      reason: status === 4 ? 'awaiting_selection' : `status_${Number.isFinite(status) ? status : 'unknown'}`,
+      reason:
+        status === 4
+          ? 'awaiting_selection'
+          : `status_${Number.isFinite(status) ? status : 'unknown'}`,
       facts: { status: Number.isFinite(status) ? status : null },
     }
   return verifyGmpayAmount(receipt, base)
@@ -335,7 +351,11 @@ async function verifyGmpayAmount(receipt: Receipt, base: string): Promise<GmpayC
       cache: 'no-store',
     })
   } catch (error) {
-    return { verdict: 'credited', reason: 'amount_check_unreachable', facts: { error: String(error) } }
+    return {
+      verdict: 'credited',
+      reason: 'amount_check_unreachable',
+      facts: { error: String(error) },
+    }
   }
   if (!response.ok)
     return { verdict: 'credited', reason: `amount_check_http_${response.status}`, facts: {} }
@@ -361,5 +381,9 @@ async function verifyGmpayAmount(receipt: Receipt, base: string): Promise<GmpayC
       reason: 'amount_mismatch',
       facts: { expectedMinor: receipt.amount, actualMinor: amount, currency: currency || null },
     }
-  return { verdict: 'credited', reason: 'verified', facts: { amountMinor: amount, currency: currency || null } }
+  return {
+    verdict: 'credited',
+    reason: 'verified',
+    facts: { amountMinor: amount, currency: currency || null },
+  }
 }

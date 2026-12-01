@@ -1,6 +1,5 @@
 import { isIP } from 'node:net'
 import { z } from 'zod'
-import { defaultAicdkUrl } from '../../integration-defaults'
 import { db, transaction, type DbClient } from '../db'
 import { stringRecord, jsonInput } from '../data'
 import { advisoryLock, lockIntegration, lockSettings } from '../database-sql'
@@ -77,21 +76,11 @@ export function validatePaymentGatewayUrl(rawUrl: string, status = 400): string 
   return rawUrl.replace(/\/$/, '')
 }
 
-export function supplierOrigin(rawUrl: string, status = 400) {
-  try {
-    const url = new URL(validatePaymentGatewayUrl(rawUrl, status))
-    if (url.pathname === '/') return url.origin
-  } catch {}
-  throw new ApiError(status, '上游站点地址须为不含路径和凭据的有效域名；正式环境需使用公网 HTTPS')
-}
-
 export const providers = [
   'xorpay',
   'gmpay',
   'epay_v1',
   'epay_v2',
-  'aicdk',
-  'dujiao-next',
   'smtp',
   'resend',
   'sendflare',
@@ -111,8 +100,6 @@ const publicKeys: Record<IntegrationKind, string[]> = {
   gmpay: ['url', 'pid'],
   epay_v1: ['url', 'pid'],
   epay_v2: ['url', 'pid'],
-  aicdk: ['url'],
-  'dujiao-next': ['url'],
   smtp: ['host', 'port', 'user', 'from'],
   resend: ['from'],
   sendflare: ['from'],
@@ -123,8 +110,6 @@ const secretKeys: Record<IntegrationKind, string[]> = {
   gmpay: ['secret'],
   epay_v1: ['key'],
   epay_v2: ['privateKey', 'publicKey'],
-  aicdk: ['apiKey'],
-  'dujiao-next': ['apiKey', 'apiSecret'],
   smtp: ['password'],
   resend: ['apiKey'],
   sendflare: ['apiKey'],
@@ -148,7 +133,10 @@ export async function integration(
 }
 export async function integrationViews(): Promise<IntegrationView[]> {
   return (
-    await db.integration.findMany({ where: { active: true }, orderBy: { provider: 'asc' } })
+    await db.integration.findMany({
+      where: { active: true, provider: { in: [...providers] } },
+      orderBy: { provider: 'asc' },
+    })
   ).map((record) => ({
     id: record.id,
     provider: z.enum(providers).parse(record.provider),
@@ -186,40 +174,7 @@ export async function saveIntegration(input: z.infer<typeof integrationSchema>, 
       (!['true', 'false'].includes(fields.login) || !['true', 'false'].includes(fields.purchase))
     )
       throw new ApiError(400, '请选择需要开启安全验证的场景')
-    if (input.provider === 'aicdk' && !fields.url)
-      fields.url = (previous && stringRecord(previous.public).url) || defaultAicdkUrl
-    if (input.provider === 'dujiao-next' && !fields.url && previous)
-      fields.url = stringRecord(previous.public).url ?? ''
-    if (fields.url) {
-      if (input.provider === 'aicdk') {
-        let url: URL
-        try {
-          url = new URL(fields.url)
-        } catch {
-          throw new ApiError(400, '服务地址格式不正确')
-        }
-        if (
-          !['http:', 'https:'].includes(url.protocol) ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash
-        ) {
-          throw new ApiError(400, 'AICDK 地址需为 HTTP 或 HTTPS，不含登录信息、查询参数或片段')
-        }
-      } else if (input.provider === 'dujiao-next') {
-        fields.url = supplierOrigin(fields.url)
-        const previousUrl = previous && stringRecord(previous.public).url
-        if (
-          previousUrl &&
-          previousUrl !== fields.url &&
-          (!input.secrets.apiKey?.trim() || !input.secrets.apiSecret?.trim())
-        )
-          throw new ApiError(400, '更换进货站点时请重新填写 API Key 和 Secret')
-      } else {
-        validatePaymentGatewayUrl(fields.url, 400)
-      }
-    }
+    if (fields.url) validatePaymentGatewayUrl(fields.url, 400)
     if (
       input.enabled &&
       [

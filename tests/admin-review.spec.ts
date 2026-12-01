@@ -22,9 +22,7 @@ test('admin screens stay usable at narrow widths and refresh preserves settings 
   const screens = [
     '运营概览',
     '订单管理',
-    '商品管理',
-    '兑换码管理',
-    '导入批次',
+    '商品目录',
     '用户管理',
     '用户钱包',
     '邀请与返现',

@@ -29,9 +29,17 @@ it('publishes only discovery pages and available catalog URLs on the production 
     'https://getcodex.plus',
     'https://getcodex.plus/guide',
     'https://getcodex.plus/compare',
+    'https://getcodex.plus/upgrade',
     'https://getcodex.plus/help/payment',
     'https://getcodex.plus/terms',
     'https://getcodex.plus/privacy',
     'https://getcodex.plus/plans/plus',
   ])
+})
+
+it('does not publish a partial live sitemap when the catalog is unavailable', async () => {
+  vi.stubEnv('APP_MODE', 'live')
+  vi.stubEnv('APP_URL', 'https://store.example.com')
+  vi.mocked(products).mockRejectedValueOnce(new Error('catalog unavailable'))
+  await expect(sitemap()).rejects.toThrow('catalog unavailable')
 })

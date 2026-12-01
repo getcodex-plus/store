@@ -10,6 +10,7 @@ const labels: Record<string, string> = {
   completed: '充值已完成',
   needs_session: '需要更新充值账号信息',
   failed: '需要人工协助处理',
+  review: '正在核对这笔订单的到账结果，请勿重复下单',
   refunded: '退款已完成，请查看订单确认退款去向',
 }
 export async function deliverOrderEmail() {

@@ -3,14 +3,10 @@ import { z } from 'zod'
 import { tawkSettingsSchema } from '../tawk'
 import { defaultBrandName } from '../branding'
 import { brandLogoSchema, brandNameSchema } from './brand-logo'
-import { orderResolutionSchema } from '../order-resolution'
-import { refillHistorySchema } from '../order-refill'
-import type { InventoryReleaseRound } from '../inventory-types'
-import { demo } from './config'
+import { quoteField } from './integrations/misebako'
 import type {
   Product as ProductRecord,
   Order as OrderRecord,
-  Quote as QuoteRecord,
   User as UserRecord,
   Coupon as CouponRecord,
   Commission as CommissionRecord,
@@ -32,8 +28,6 @@ import type {
   AdminOrder,
 } from '../types'
 import type { PaymentOrder } from './integrations/payments'
-import type { StoredQuote } from './services'
-import type { PricingSnapshot } from './fulfillment-policy'
 
 const orderStatus = z.enum([
   'unpaid',
@@ -58,7 +52,6 @@ export function settingsData(value: Prisma.JsonValue): Settings {
   return z
     .object({
       brandName: brandNameSchema.catch(defaultBrandName),
-      manualInventoryRelease: z.boolean().default(false),
       brandLogo: brandLogoSchema.catch(''),
       rateBps: z.number(),
       settlementDays: z.number(),
@@ -75,6 +68,27 @@ export function settingsData(value: Prisma.JsonValue): Settings {
     .parse(value) as Settings
 }
 
+export function publicSettingsView(settings: Settings): Omit<Settings, 'brandLogo'> {
+  return {
+    brandName: settings.brandName,
+    rateBps: settings.rateBps,
+    referralTiers: settings.referralTiers,
+    withdrawalChannels: settings.withdrawalChannels,
+    settlementDays: settings.settlementDays,
+    firstOrderOnly: settings.firstOrderOnly,
+    supportEmail: settings.supportEmail,
+    sessionGuideUrl: settings.sessionGuideUrl,
+    tawk: settings.tawk,
+    alipay: settings.alipay,
+    wechat: settings.wechat,
+    crypto: settings.crypto,
+    fiatProvider: settings.fiatProvider,
+    epayVersion: settings.epayVersion,
+    emailProvider: settings.emailProvider,
+    paymentLimits: settings.paymentLimits,
+  }
+}
+
 export function productView(record: ProductRecord): Product {
   return {
     id: record.id,
@@ -83,11 +97,12 @@ export function productView(record: ProductRecord): Product {
     description: record.description,
     price: record.price,
     features: strings.parse(record.features),
+    quoteFields: z.array(quoteField).parse(record.quoteFields),
     plan: record.plan,
     enabled: record.enabled,
     featured: record.featured,
     upgrade: record.upgrade,
-    pricingMode: z.enum(['fixed', 'markup']).parse(record.pricingMode),
+    pricingMode: z.enum(['fixed', 'input']).parse(record.pricingMode),
     priceCurrency: z.enum(['CNY', 'USD']).parse(record.priceCurrency),
     roundingStep: z
       .union([z.literal(1), z.literal(10), z.literal(100), z.literal(1000)])
@@ -146,8 +161,6 @@ export function orderView(record: OrderRecord): Order {
     settlementDays: record.settlementDays,
     firstOrderOnly: record.firstOrderOnly,
     fulfillmentStatus: record.fulfillmentStatus,
-    refillCount: refillHistorySchema.parse(record.refillHistory).length,
-    canRefill: canOfferRefill(record),
     refund: record.refundStatus
       ? {
           destination: z.enum(['wallet', 'original']).parse(record.refundDestination),
@@ -160,101 +173,12 @@ export function orderView(record: OrderRecord): Order {
   }
 }
 
-export function canOfferRefill(record: OrderRecord) {
-  if (
-    demo ||
-    record.kind !== 'purchase' ||
-    record.status !== 'failed' ||
-    record.completedAt ||
-    record.fulfillmentStatus === 'procurement_review' ||
-    record.refundStatus ||
-    !record.quoteId ||
-    !record.aicdkIntegrationId
-  )
-    return false
-  const resolution =
-    record.fulfillmentResolution && orderResolutionSchema.parse(record.fulfillmentResolution)
-  return resolution
-    ? resolution.outcome === 'failed' && !resolution.conflict
-    : ['failed', 'cancelled'].includes(record.fulfillmentStatus ?? '')
-}
-
-export const releaseRelations = {
-  quote: { select: { inventoryId: true } },
-  inventoryReleases: {
-    select: { inventoryId: true, orderRound: true, state: true, upstreamCodeId: true },
-  },
-} as const
-
-type OrderWithRelease = OrderRecord &
-  Partial<Prisma.OrderGetPayload<{ include: typeof releaseRelations }>>
-
-export function hasCompletedInventoryRefund(record: Pick<OrderRecord, 'status' | 'refundStatus'>) {
-  return record.status === 'refunded' && record.refundStatus === 'completed'
-}
-
-export function inventoryReleaseRounds(
-  record: OrderWithRelease,
-  history = refillHistorySchema.parse(record.refillHistory),
-): InventoryReleaseRound[] {
-  const rounds = new Map<number, InventoryReleaseRound>()
-  if (
-    !demo &&
-    record.aicdkIntegrationId &&
-    record.kind === 'purchase' &&
-    ['failed', 'refunded'].includes(record.status) &&
-    record.fulfillmentStatus !== 'redemption_conflict' &&
-    !(
-      record.fulfillmentResolution &&
-      orderResolutionSchema.parse(record.fulfillmentResolution).conflict
-    )
-  ) {
-    const state = hasCompletedInventoryRefund(record) ? 'held' : 'awaiting_refund'
-    history.forEach((entry, round) => {
-      if (
-        entry.disposition === 'held' &&
-        !entry.resolution?.conflict &&
-        entry.inventoryId !== record.quote?.inventoryId
-      )
-        rounds.set(round, { round, inventoryId: entry.inventoryId, state })
-    })
-    if (record.quote?.inventoryId)
-      rounds.set(history.length, {
-        round: history.length,
-        inventoryId: record.quote.inventoryId,
-        state,
-      })
-  }
-  for (const release of record.inventoryReleases ?? []) {
-    if (release.orderRound === null) continue
-    const candidate = rounds.get(release.orderRound)
-    const state = z.enum(['pending', 'review', 'completed']).parse(release.state)
-    rounds.set(release.orderRound, {
-      inventoryId: release.inventoryId,
-      round: release.orderRound,
-      state,
-      ...(state === 'pending' && {
-        canReconcile: candidate?.state === 'held' && candidate.inventoryId === release.inventoryId,
-      }),
-      ...(state === 'review' &&
-        release.upstreamCodeId && { upstreamCodeId: release.upstreamCodeId }),
-    })
-  }
-  return [...rounds.values()].sort((first, second) => first.round - second.round)
-}
-
-export function adminOrderView(record: OrderWithRelease): AdminOrder {
-  const history = refillHistorySchema.parse(record.refillHistory)
+export function adminOrderView(record: OrderRecord): AdminOrder {
   return {
     ...orderView(record),
     ipAddress: record.ipAddress,
     provider: z.enum(['xorpay', 'gmpay', 'epay_v1', 'epay_v2', 'balance']).parse(record.provider),
-    resolutionRevision: orderResolutionRevision(record),
-    refillHistory: history,
-    inventoryReleaseRounds: inventoryReleaseRounds(record, history),
-    fulfillmentResolution: record.fulfillmentResolution
-      ? orderResolutionSchema.parse(record.fulfillmentResolution)
-      : null,
+    upstreamOrderId: record.upstreamOrderId,
     refundRecord: record.refundStatus
       ? {
           note: record.refundNote,
@@ -264,22 +188,6 @@ export function adminOrderView(record: OrderWithRelease): AdminOrder {
         }
       : null,
   }
-}
-
-export function orderResolutionRevision(record: OrderRecord) {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        record.status,
-        record.fulfillmentStatus,
-        record.redemptionId,
-        record.redemptionVersion,
-        record.fulfillmentAttempt,
-        record.submissionAttempted,
-        record.fulfillmentResolution,
-      ]),
-    )
-    .digest('hex')
 }
 
 export function paymentOrderView(record: OrderRecord): PaymentOrder & {
@@ -293,39 +201,9 @@ export function paymentOrderView(record: OrderRecord): PaymentOrder & {
     paymentId: record.paymentId,
     paymentUrl: record.paymentUrl,
     paymentAttempted: record.paymentAttempted,
-    redemptionId: record.redemptionId,
     quoteId: record.quoteId,
-    fulfillmentAttempt: record.fulfillmentAttempt,
-    aicdkIntegrationId: record.aicdkIntegrationId,
-    redemptionVersion: record.redemptionVersion,
-    submissionAttempted: record.submissionAttempted,
     inviterId: record.inviterId,
     buyerKey: record.buyerKey,
-  }
-}
-
-export function quoteView(record: QuoteRecord): StoredQuote {
-  return {
-    id: record.id,
-    productId: record.productId,
-    email: record.email,
-    amount: record.amount,
-    expiresAt: record.expiresAt.toISOString(),
-    currentPlan: record.currentPlan ?? undefined,
-    targetPlan: record.targetPlan ?? undefined,
-    browserDigest: record.browserDigest,
-    aicdkIntegrationId: record.aicdkIntegrationId ?? undefined,
-    inventoryId: record.inventoryId ?? undefined,
-    preflightToken: record.preflightToken ?? undefined,
-    preflightExpiresAt: record.preflightExpiresAt?.toISOString(),
-    // The pricing policy creates and revalidates this server-side snapshot.
-    pricingSnapshot:
-      record.pricingSnapshot === null
-        ? undefined
-        : (z
-            .object({ mode: z.enum(['fixed', 'markup']) })
-            .passthrough()
-            .parse(record.pricingSnapshot) as PricingSnapshot),
   }
 }
 

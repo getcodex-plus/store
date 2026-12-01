@@ -68,7 +68,7 @@ jobs:
             type=sha,format=long
           labels: |
             org.opencontainers.image.title=GetCodex Plus Store
-            org.opencontainers.image.description=Self-hosted ChatGPT recharge storefront with Dujiao-Next procurement and AICDK fulfillment
+            org.opencontainers.image.description=Self-hosted storefront for Misebako direct purchases and subscription upgrades
       - name: Build and publish
         id: build
         uses: docker/build-push-action@v6
