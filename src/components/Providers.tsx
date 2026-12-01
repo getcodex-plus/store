@@ -190,7 +190,7 @@ function StateProvider({ children, nonce }: { children: React.ReactNode; nonce?:
           }
           if (!options?.silent) {
             setCouponNotice(
-              `优惠码 ${preview.code || normalized} 暂不可用：${preview.reason || '优惠码无效'}`,
+              `优惠码 ${preview.code || normalized} 暂不可用：${preview.reason || '优惠码无效，请核对拼写或更换其他优惠码'}`,
             )
           }
           if (options?.fallbackToStored && !activeCouponRef.current) {

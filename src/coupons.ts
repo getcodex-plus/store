@@ -216,7 +216,9 @@ export function evaluateCouponPrice(
       discountAmount: 0,
       finalAmount: listAmount,
       costFloorCapped: protectedUpgrade,
-      reason: protectedUpgrade ? '此报价已达到优惠保护底价' : '当前订单金额未达到可减免额度',
+      reason: protectedUpgrade
+        ? '当前报价已是最低价，不可叠加此优惠码'
+        : '当前订单金额未达到可减免额度',
     }
   }
   return {

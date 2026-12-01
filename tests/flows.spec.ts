@@ -419,15 +419,15 @@ test('two-step verification defaults off and enables email without a Passkey', a
   await page.goto('/security')
   const toggle = page.getByRole('switch', { name: '二步验证', exact: true })
   await expect(toggle).not.toBeChecked()
-  await expect(page.getByRole('button', { name: '设置 TOTP' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '绑定身份验证器' })).toHaveCount(0)
   await toggle.click()
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: /继\s*续/ })
+    .getByRole('button', { name: '开启二步验证', exact: true })
     .click()
   await expect(toggle).toBeChecked()
   await expect(page.getByText('固定开启', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: '设置 TOTP' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '绑定身份验证器' })).toBeVisible()
   await expect(page.getByRole('dialog')).toBeHidden()
   expect((await (await page.request.get('/api/security')).json()).totp).toBe(false)
   await page.setViewportSize({ width: 375, height: 812 })
@@ -525,7 +525,7 @@ test('Passkey requires email or TOTP after password and deleting it preserves TO
     .getByRole('button', { name: /登录 \/ 注册/ })
     .click()
   // Email-only MFA sends automatically; no separate send action is required.
-  await expect(page.getByLabel('TOTP 动态验证码')).toHaveCount(0)
+  await expect(page.getByLabel('身份验证器动态码')).toHaveCount(0)
   const emailOnlyAlert = page.getByText(/本地演示二步验证码：/)
   await expect(emailOnlyAlert).toBeVisible()
   await page
@@ -534,11 +534,8 @@ test('Passkey requires email or TOTP after password and deleting it preserves TO
   await page.getByRole('button', { name: '完成二步验证', exact: true }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
   await page.goto('/security')
-  await page.getByRole('button', { name: '设置 TOTP', exact: true }).click()
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: /继\s*续/ })
-    .click()
+  await page.getByRole('button', { name: '绑定身份验证器', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '开始绑定', exact: true }).click()
   const setup = page.getByRole('dialog')
   await setup.getByText('无法扫码？查看手动密钥').click()
   const secret = await setup.locator('code').textContent()
@@ -548,9 +545,9 @@ test('Passkey requires email or TOTP after password and deleting it preserves TO
     period: 30,
     algorithm: 'SHA1',
   })
-  await setup.getByPlaceholder('6 位动态验证码').fill(totp.generate())
+  await setup.getByLabel('动态验证码').fill(totp.generate())
   await setup.getByRole('button', { name: '验证并启用' }).click()
-  await expect(page.getByText('TOTP 已启用', { exact: true })).toBeVisible()
+  await expect(page.getByText('身份验证器已启用', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '重新生成恢复码' })).toHaveCount(0)
   for (const path of ['verify-backup-code', 'generate-backup-codes']) {
     expect(
@@ -620,7 +617,7 @@ test('Passkey requires email or TOTP after password and deleting it preserves TO
     .getByRole('dialog')
     .getByRole('button', { name: /登录 \/ 注册/ })
     .click()
-  await expect(page.getByLabel('TOTP 动态验证码')).toBeVisible()
+  await expect(page.getByLabel('身份验证器动态码')).toBeVisible()
   await page.getByRole('tab', { name: '邮箱验证码' }).click()
   await page.getByRole('button', { name: '发送邮箱验证码' }).click()
   const alert = page.getByText(/本地演示二步验证码：/)

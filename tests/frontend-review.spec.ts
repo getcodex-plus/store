@@ -360,7 +360,7 @@ test('account filters recover and mobile order actions stay reachable', async ({
   })
   await page.getByLabel('搜索订单号或套餐').fill('no-such-order')
   await expect(
-    page.locator('.mobile-orders').getByText('没有符合当前搜索或状态的订单'),
+    page.locator('.mobile-orders').getByText('没有找到与“no-such-order”相关的订单'),
   ).toBeVisible()
   await page.getByRole('button', { name: '清除筛选' }).click()
   await expect(update).toBeVisible()

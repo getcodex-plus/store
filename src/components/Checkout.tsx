@@ -154,6 +154,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
   const [busy, setBusy] = useState(false)
   const { channel, setChannel, paymentAvailable } = usePaymentChannel()
   const [error, setError] = useState('')
+  const [contactEmailError, setContactEmailError] = useState('')
   const [fieldError, setFieldError] = useState<{ key: string; text: string } | null>(null)
   const [requestKey, setRequestKey] = useState('')
   const [walletBalance, setWalletBalance] = useState<number | null>(null)
@@ -241,6 +242,10 @@ function CheckoutContent({ productId }: { productId: string | null }) {
     return () => clearInterval(timer)
   }, [])
   useEffect(() => {
+    if (contactEmailError) {
+      document.getElementById('checkout-contact-email')?.focus()
+      return
+    }
     if (fieldError) {
       const targetId =
         fieldError.key === 'session' ? 'checkout-session' : `quote-field-${fieldError.key}`
@@ -248,7 +253,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
       return
     }
     if (error) document.getElementById('checkout-error')?.focus()
-  }, [error, fieldError])
+  }, [error, fieldError, contactEmailError])
 
   // Keep quote-level coupon preview synced when quote or user session changes.
   useEffect(() => {
@@ -323,7 +328,10 @@ function CheckoutContent({ productId }: { productId: string | null }) {
     setCouponFeedback(null)
     const preview = await applyCoupon(normalized, { quoteId: quote?.id, silent: true })
     if (!preview.valid) {
-      setCouponFeedback({ type: 'error', text: preview.reason || '优惠码无效或已过期' })
+      setCouponFeedback({
+        type: 'error',
+        text: preview.reason || '优惠码无效或已过期，请核对拼写或更换其他优惠码',
+      })
       return
     }
     setCouponInput('')
@@ -350,9 +358,11 @@ function CheckoutContent({ productId }: { productId: string | null }) {
   async function verify() {
     if (!product || product.priceStatus === 'pending' || !consent || busy || pendingQuote) return
     if (!data?.user && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim())) {
-      setError('请填写有效的联系邮箱，用于接收订单通知')
+      setContactEmailError('请填写有效的联系邮箱，用于接收订单通知')
+      document.getElementById('checkout-contact-email')?.focus()
       return
     }
+    setContactEmailError('')
     setBusy(true)
     setError('')
     setFieldError(null)
@@ -412,9 +422,11 @@ function CheckoutContent({ productId }: { productId: string | null }) {
 
   async function purchase() {
     if (!data?.user && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim())) {
-      setError('请填写有效的联系邮箱，用于接收订单通知')
+      setContactEmailError('请填写有效的联系邮箱，用于接收订单通知')
+      document.getElementById('checkout-contact-email')?.focus()
       return
     }
+    setContactEmailError('')
     if (!quote || quote.status === 'pending' || busy) return
     if (expired || limitError || paymentUnavailable) {
       setError(
@@ -526,16 +538,20 @@ function CheckoutContent({ productId }: { productId: string | null }) {
               disabled={busy || couponBusy}
               onClick={handleClearCoupon}
             >
-              不使用
+              移除优惠码
             </Button>
           </div>
         </div>
       ) : couponOpen ? (
         <div className="checkout-coupon-editor">
+          <label htmlFor="checkout-coupon-input" className="checkout-coupon-label">
+            优惠码
+          </label>
           <Space.Compact block>
             <Input
+              id="checkout-coupon-input"
               aria-label="优惠码"
-              placeholder="输入优惠码，例如 PLUS20"
+              placeholder="例如 PLUS20"
               value={couponInput}
               disabled={busy || couponBusy}
               maxLength={32}
@@ -577,7 +593,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
             setCouponOpen(true)
           }}
         >
-          <TagOutlined /> 有优惠码？点击输入立享差价
+          <TagOutlined aria-hidden="true" /> 使用优惠码
         </button>
       )}
       {couponFeedback && (
@@ -629,6 +645,8 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                 label="联系邮箱"
                 htmlFor="checkout-contact-email"
                 required
+                validateStatus={contactEmailError ? 'error' : undefined}
+                help={contactEmailError || undefined}
                 extra="用于接收通知和找回订单，可以与充值账号邮箱不同。"
               >
                 <Input
@@ -639,7 +657,10 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                   type="email"
                   autoComplete="email"
                   value={contactEmail}
-                  onChange={(e) => setContactEmail(e.target.value)}
+                  onChange={(e) => {
+                    setContactEmail(e.target.value)
+                    if (contactEmailError) setContactEmailError('')
+                  }}
                   placeholder="name@example.com"
                   maxLength={254}
                 />
@@ -810,7 +831,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                     setFieldError(null)
                   }}
                 >
-                  更换
+                  更换账号
                 </Button>
               </div>
               {(product.upgrade || quote.eligibilitySummary || quote.accountMask) && (
@@ -825,7 +846,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                   }
                 />
               )}
-              <p className="tiny muted mt-20">
+              <p className="tiny muted mt-20 quote-expiry">
                 {expired
                   ? '报价已过期，请重新验证账号。'
                   : `报价还剩 ${Math.max(0, Math.ceil((new Date(quote.expiresAt).getTime() - clock) / 60000))} 分钟有效。`}
@@ -862,7 +883,7 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                     }
                   >
                     使用账户余额抵扣（
-                    {walletBalance === null ? '余额暂未加载' : `可用 ${money(walletBalance)}`}）
+                    {walletBalance === null ? '正在加载余额…' : `可用 ${money(walletBalance)}`}）
                   </Checkbox>
                   {walletUsed > 0 && (
                     <Form.Item label="本次抵扣（元）" className="mt-20">
@@ -931,7 +952,12 @@ function CheckoutContent({ productId }: { productId: string | null }) {
                   (!!coupon?.valid && !quoteCoupon)
                 }
               >
-                {`确认订单 · ${money(payableAmount)}`} <ArrowRightOutlined />
+                {walletUsed > 0
+                  ? externalAmount === 0
+                    ? `确认订单 · 余额支付 ${money(payableAmount)}`
+                    : `确认订单 · 待付 ${money(externalAmount)}`
+                  : `确认订单 · ${money(payableAmount)}`}{' '}
+                <ArrowRightOutlined />
               </Button>
               <p className="tiny muted">
                 本站不自动续扣。提交前请阅读{' '}

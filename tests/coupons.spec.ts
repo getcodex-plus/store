@@ -113,7 +113,7 @@ test('end-to-end coupon link activation, storefront price diff, checkout live sw
   await visitorPage.goto('/?coupon=INVALID_NO_SUCH_CODE')
   const invalidBanner = visitorPage.locator('.coupon-banner.invalid')
   await expect(invalidBanner).toContainText('INVALID_NO_SUCH_CODE')
-  await invalidBanner.getByRole('button', { name: '知道了' }).click()
+  await invalidBanner.getByRole('button', { name: '关闭' }).click()
   await expect(invalidBanner).toHaveCount(0)
   await expect(visitorPage.locator('.coupon-banner')).toContainText('SAVE20')
 

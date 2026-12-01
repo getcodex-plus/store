@@ -51,7 +51,7 @@ test('OPAQUE setup, login and change keep plaintext passwords out of browser req
   await page.getByLabel('新密码', { exact: true }).fill(replacement)
   await page.getByLabel('确认密码', { exact: true }).fill(replacement)
   await page.getByRole('button', { name: '保存密码' }).click()
-  await expect(page.getByText('当前密码不正确', { exact: true })).toBeVisible()
+  await expect(page.getByText('当前密码不正确，请核对后重试，或点击“重置密码”')).toBeVisible()
   await page.getByLabel('当前密码', { exact: true }).fill(original)
   await page.getByRole('button', { name: '保存密码' }).click()
   await expect(page.getByLabel('新密码', { exact: true })).toHaveValue('')
@@ -71,7 +71,9 @@ test('OPAQUE setup, login and change keep plaintext passwords out of browser req
     .getByRole('dialog')
     .getByRole('button', { name: /登录 \/ 注册/ })
     .click()
-  await expect(page.getByText('邮箱或密码不正确', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('邮箱或密码不正确，请核对后重试，或点击“忘记密码？”重置'),
+  ).toBeVisible()
   await page.getByLabel('密码', { exact: true }).fill(replacement)
   await page
     .getByRole('dialog')
@@ -176,11 +178,11 @@ test('forgotten password recovery verifies email, replaces the OPAQUE record and
   await dialog.getByLabel('新密码', { exact: true }).fill('too-short')
   await dialog.getByLabel('确认密码', { exact: true }).fill('too-short')
   await dialog.getByRole('button', { name: '重置密码', exact: true }).click()
-  await expect(dialog.getByText('密码长度为 12–128 个字符')).toBeVisible()
+  await expect(dialog.getByText('请输入 12–128 个字符的新密码')).toBeVisible()
   expect(resetPaths).toHaveLength(0)
   await dialog.getByLabel('新密码', { exact: true }).fill(replacement)
   await dialog.getByRole('button', { name: '重置密码', exact: true }).click()
-  await expect(dialog.getByText('两次密码不一致')).toBeVisible()
+  await expect(dialog.getByText('两次输入的密码不一致，请重新输入相同的密码')).toBeVisible()
   expect(resetPaths).toHaveLength(0)
   await dialog.getByLabel('确认密码', { exact: true }).fill(replacement)
   await dialog.getByRole('button', { name: '重置密码', exact: true }).click()
@@ -197,7 +199,9 @@ test('forgotten password recovery verifies email, replaces the OPAQUE record and
   await dialog.getByLabel('邮箱地址').fill(email)
   await dialog.getByLabel('密码', { exact: true }).fill(original)
   await dialog.getByRole('button', { name: /登录 \/ 注册/ }).click()
-  await expect(page.getByText('邮箱或密码不正确', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('邮箱或密码不正确，请核对后重试，或点击“忘记密码？”重置'),
+  ).toBeVisible()
   await dialog.getByLabel('密码', { exact: true }).fill(replacement)
   await dialog.getByRole('button', { name: /登录 \/ 注册/ }).click()
   await expect(dialog).toBeHidden()
@@ -239,14 +243,14 @@ test('recovery honors TOTP and retains two-step verification after resetting the
   const dialog = await startRecovery(page, email)
   await enterEmailCode(page)
   await dialog.getByRole('button', { name: '验证身份并继续' }).click()
-  await expect(dialog.getByLabel('TOTP 动态验证码')).toBeVisible()
+  await expect(dialog.getByLabel('身份验证器动态码')).toBeVisible()
   await expect(dialog.getByLabel('新密码', { exact: true })).toHaveCount(0)
   expect(
     (
       await page.request.post('/api/auth/opaque/resetPassword/challenge', { headers, data: {} })
     ).status(),
   ).toBe(403)
-  await dialog.getByLabel('TOTP 动态验证码').fill(totp.generate())
+  await dialog.getByLabel('身份验证器动态码').fill(totp.generate())
   await dialog.getByRole('button', { name: '完成二步验证' }).click()
   await dialog.getByLabel('新密码', { exact: true }).fill(replacement)
   await dialog.getByLabel('确认密码', { exact: true }).fill(replacement)

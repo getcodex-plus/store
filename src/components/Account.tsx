@@ -106,9 +106,11 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
   const ordersEmpty = (
     <Empty
       description={
-        search.trim() || filter !== 'all'
-          ? '没有符合当前搜索或状态的订单'
-          : '还没有订单，去选一个适合的套餐吧'
+        search.trim()
+          ? `没有找到与“${search.trim()}”相关的订单`
+          : filter !== 'all'
+            ? '当前筛选状态下还没有订单'
+            : '还没有订单，去选一个适合的套餐吧'
       }
     >
       {search.trim() || filter !== 'all' ? (
@@ -285,10 +287,6 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
           <Link className="primary-link" href="/#plans">
             购买套餐 <PlusOutlined />
           </Link>
-        ) : section === 'wallet' ? (
-          <Button type="primary" icon={<PlusOutlined />} onClick={openTopup}>
-            充值余额
-          </Button>
         ) : null}
       </div>
       {error && <Alert title={error} type="error" action={<Button onClick={load}>重试</Button>} />}
@@ -360,7 +358,11 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                             </div>
                             <span className="tiny muted">{dateTime(order.createdAt)}</span>
                           </div>
-                          <Link href={`/orders/${order.id}`} className="text-link">
+                          <Link
+                            href={`/orders/${order.id}`}
+                            className="text-link"
+                            aria-label={`${orderAction(order)}：${order.productName}（${order.id}）`}
+                          >
                             {orderAction(order)} →
                           </Link>
                         </li>
@@ -400,7 +402,9 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                     render: (_, o) => (
                       <div>
                         <strong>{o.productName}</strong>
-                        <div className="tiny muted mono">{o.id.slice(0, 18)}…</div>
+                        <div className="tiny muted mono" title={o.id}>
+                          {o.id.slice(0, 18)}…
+                        </div>
                       </div>
                     ),
                   },
@@ -408,6 +412,7 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                   {
                     title: '金额',
                     dataIndex: 'amount',
+                    align: 'right',
                     render: (amount: number, o: Order) => (
                       <div>
                         <div>{money(amount)}</div>
@@ -435,7 +440,14 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                     key: 'action',
                     fixed: 'right',
                     width: 112,
-                    render: (_, o) => <Link href={`/orders/${o.id}`}>{orderAction(o)} →</Link>,
+                    render: (_, o) => (
+                      <Link
+                        href={`/orders/${o.id}`}
+                        aria-label={`${orderAction(o)}：${o.productName}（${o.id}）`}
+                      >
+                        {orderAction(o)} →
+                      </Link>
+                    ),
                   },
                 ]}
               />
@@ -555,6 +567,7 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                               {
                                 title: '金额',
                                 dataIndex: 'amount',
+                                align: 'right',
                                 render: (n: number) => (
                                   <span className={n > 0 ? 'income' : ''}>
                                     {n > 0 ? '+' : ''}
@@ -562,13 +575,20 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                                   </span>
                                 ),
                               },
-                              { title: '变动后余额', dataIndex: 'balanceAfter', render: money },
+                              {
+                                title: '变动后余额',
+                                dataIndex: 'balanceAfter',
+                                align: 'right',
+                                render: money,
+                              },
                               { title: '时间', dataIndex: 'createdAt', render: dateTime },
                               {
                                 title: '关联订单',
                                 dataIndex: 'orderId',
                                 render: (id: string) => (
-                                  <Link href={`/orders/${id}`}>查看订单 →</Link>
+                                  <Link href={`/orders/${id}`} aria-label={`查看关联订单 ${id}`}>
+                                    查看订单 →
+                                  </Link>
                                 ),
                               },
                             ]}
@@ -591,15 +611,33 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                             scroll={{ x: 580 }}
                             dataSource={account.withdrawals}
                             pagination={{ pageSize: 8 }}
+                            locale={{
+                              emptyText: '还没有提现记录。邀请收益结算后可在此申请提现。',
+                            }}
                             columns={[
                               {
                                 title: '申请单',
                                 dataIndex: 'id',
                                 render: (id: string) => <span className="mono tiny">{id}</span>,
                               },
-                              { title: '申请金额', dataIndex: 'amount', render: money },
-                              { title: '手续费', dataIndex: 'feeAmount', render: money },
-                              { title: '净额（元）', dataIndex: 'netAmount', render: money },
+                              {
+                                title: '申请金额',
+                                dataIndex: 'amount',
+                                align: 'right',
+                                render: money,
+                              },
+                              {
+                                title: '手续费',
+                                dataIndex: 'feeAmount',
+                                align: 'right',
+                                render: money,
+                              },
+                              {
+                                title: '净额（元）',
+                                dataIndex: 'netAmount',
+                                align: 'right',
+                                render: money,
+                              },
                               {
                                 title: '方式',
                                 key: 'method',
@@ -669,13 +707,14 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                     支持游客购买。下单时记录邀请关系，充值完成后计入返现；登录认领不会重复返现。
                   </span>
                 </div>
-                <div className="referral-decoration">✧</div>
+                <div className="referral-decoration" aria-hidden="true">
+                  ✧
+                </div>
               </div>
               {(account.affiliateCoupons?.length ?? 0) > 0 && (
                 <Card className="mb-24" title="你的专属推广优惠码">
                   <p className="muted">
-                    买家使用下方优惠码或推广链接下单，可享券后差价优惠；订单完成后将自动按折后实付金额为你结算推广收益，无需额外携带{' '}
-                    <code>?ref=</code> 参数。
+                    买家使用下方优惠码或推广链接下单，可享券后优惠；订单完成后将自动按折后实付金额为你结算推广收益，无需额外附带邀请链接。
                   </p>
                   <div className="affiliate-coupon-list">
                     {account.affiliateCoupons?.map((c) => {
@@ -695,7 +734,7 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                             <div className="affiliate-coupon-header">
                               <code className="coupon-code-chip">{c.code}</code>
                               <strong>{c.name}</strong>
-                              <Tag color="warning">{formatCouponBenefit(c)}</Tag>
+                              <Tag>{formatCouponBenefit(c)}</Tag>
                               <Tag>{rateText}</Tag>
                             </div>
                             <p className="tiny muted">
@@ -783,13 +822,21 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
                 </Card>
               </div>
               <Card title="邀请奖励明细">
+                {account.commissions.length > 0 && (
+                  <p className="mobile-table-hint tiny muted">
+                    左右滑动可查看完整奖励明细与预计结算时间。
+                  </p>
+                )}
                 <Table
                   rowKey="id"
                   scroll={{ x: 540 }}
                   dataSource={account.commissions}
                   pagination={{ pageSize: 8 }}
+                  locale={{
+                    emptyText: '还没有邀请奖励。复制上方邀请链接分享给朋友即可开始获得返现。',
+                  }}
                   columns={[
-                    { title: '奖励', dataIndex: 'amount', render: money },
+                    { title: '奖励', dataIndex: 'amount', align: 'right', render: money },
                     {
                       title: '状态',
                       dataIndex: 'status',
@@ -1057,7 +1104,7 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
               type="info"
               showIcon
               title="申请金额以人民币计"
-              description="客服会按扣除手续费后的人民币净额与你确认折算数量，再人工转账。实际到账 USDT 数量与交易哈希将记入提现记录。"
+              description="支持人员会按扣除手续费后的人民币净额与你确认折算数量，再人工转账。实际到账 USDT 数量与交易哈希将记入提现记录。"
             />
           )}
           <div className="withdrawal-review">
@@ -1110,7 +1157,11 @@ function AccountContent({ section }: { section: 'orders' | 'wallet' | 'referral'
             确认并提交提现申请
           </Button>
           <p className="tiny muted withdrawal-footnote">
-            提交后可在「我的钱包 → 提现记录」查看进度。实际到账以人工打款结果为准。
+            提交后可在{' '}
+            <Link href="/wallet" onClick={() => setWithdraw(false)}>
+              我的钱包
+            </Link>{' '}
+            的“提现记录”中查看进度。实际到账以人工打款结果为准。
           </p>
         </Form>
       </Modal>

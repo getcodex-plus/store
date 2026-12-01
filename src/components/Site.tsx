@@ -277,11 +277,14 @@ function LoginDialogContent() {
               ? '输入身份验证器中的 6 位动态验证码。'
               : '输入发送至账号邮箱的 6 位验证码。'}
           </p>
+          <label htmlFor="mfa-code" className="security-field-label">
+            {mfa === 'totp' ? '身份验证器动态码' : '邮箱二步验证码'}
+          </label>
           <Input
+            id="mfa-code"
             value={mfaCode}
             onChange={(e) => setMfaCode(e.target.value)}
             autoComplete="one-time-code"
-            aria-label={mfa === 'totp' ? 'TOTP 动态验证码' : '邮箱二步验证码'}
             placeholder={mfa === 'totp' ? '6 位动态验证码' : '6 位邮箱验证码'}
             inputMode="numeric"
             maxLength={6}
@@ -289,7 +292,7 @@ function LoginDialogContent() {
           {mfa === 'otp' && (
             <>
               <Button
-                className="mt-20"
+                className="mt-20 otp-countdown-btn"
                 disabled={mfaCountdown > 0 || busy}
                 onClick={async () => {
                   setBusy(true)
@@ -408,7 +411,12 @@ function LoginDialogContent() {
                       maxLength={6}
                     />
                   </Form.Item>
-                  <Button onClick={send} loading={busy && !sent} disabled={countdown > 0 || busy}>
+                  <Button
+                    className="otp-countdown-btn"
+                    onClick={send}
+                    loading={busy && !sent}
+                    disabled={countdown > 0 || busy}
+                  >
                     {countdown > 0 ? `${countdown}s` : sent ? '重新获取验证码' : '获取验证码'}
                   </Button>
                 </Space.Compact>
@@ -486,13 +494,16 @@ export function SiteHeader() {
                 订阅升级
               </Link>
               <Link className={path === '/guide' ? 'active' : ''} href="/guide">
-                新手指南
+                购买指南
               </Link>
               <Link className={path === '/compare' ? 'active' : ''} href="/compare">
                 套餐对比
               </Link>
               <Link className={path === '/referral' ? 'active' : ''} href="/referral">
-                邀请有礼 <span className="nav-gift">↗</span>
+                邀请有礼{' '}
+                <span className="nav-gift" aria-hidden="true">
+                  ↗
+                </span>
               </Link>
             </nav>
             <div className="header-actions">
@@ -555,7 +566,7 @@ export function SiteHeader() {
       {coupon?.valid && !admin && (
         <div className="coupon-banner" role="status" aria-live="polite">
           <div className="coupon-banner-inner">
-            <span className="status-dot amber" />
+            <span className="status-dot accent" />
             <span>
               已启用优惠码 <code className="coupon-code-chip">{coupon.code}</code>
               {coupon.summary ? ` · ${coupon.summary}` : ''}
@@ -589,7 +600,7 @@ export function SiteHeader() {
             <span>{couponNotice}</span>
             <span className="coupon-banner-actions">
               <button type="button" className="coupon-banner-btn" onClick={dismissCouponNotice}>
-                知道了
+                关闭
               </button>
             </span>
           </div>
@@ -626,7 +637,7 @@ export function SiteFooter({ supportEmail }: { supportEmail: string }) {
         <div className="footer-links">
           <Link href="/compare">套餐对比</Link>
           <Link href="/upgrade">订阅升级</Link>
-          <Link href="/guide">使用指南</Link>
+          <Link href="/guide">购买指南</Link>
           <Link href="/help/payment">到账与退款</Link>
           {email && <a href={`mailto:${email}`}>联系支持</a>}
           <Link href="/wallet">我的钱包</Link>

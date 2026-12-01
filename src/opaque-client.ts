@@ -15,12 +15,12 @@ async function cryptography() {
 }
 
 function checkPassword(value: string) {
-  if (value.length < 12 || value.length > 128) throw new Error('密码长度为 12–128 个字符')
+  if (value.length < 12 || value.length > 128) throw new Error('请输入 12–128 个字符的密码')
 }
 
 // Passwords and client protocol states stay in memory on the client.
 export async function signInOpaque(email: string, password: string, headers?: HeadersInit) {
-  if (!password || password.length > 128) throw new Error('请检查密码')
+  if (!password || password.length > 128) throw new Error('请输入有效密码后重试')
   const client = await cryptography()
   const { clientLoginState, startLoginRequest } = client.startLogin({ password })
   const challenge = await post<Challenge>(
@@ -36,7 +36,7 @@ export async function signInOpaque(email: string, password: string, headers?: He
     clientLoginState,
     loginResponse: challenge.challenge,
   })
-  if (!result) throw new Error('邮箱或密码不正确')
+  if (!result) throw new Error('邮箱或密码不正确，请核对后重试，或点击“忘记密码？”重置')
   return post<LoginResult>('/sign-in/opaque/complete', {
     email: email.trim().toLowerCase(),
     loginResult: result.finishLoginRequest,
@@ -84,7 +84,7 @@ export async function changeOpaquePassword(currentPassword: string, newPassword:
     clientLoginState,
     loginResponse: challenge.loginChallenge,
   })
-  if (!result) throw new Error('当前密码不正确')
+  if (!result) throw new Error('当前密码不正确，请核对后重试，或点击“重置密码”')
   const { registrationRecord } = client.finishRegistration({
     password: newPassword,
     clientRegistrationState,

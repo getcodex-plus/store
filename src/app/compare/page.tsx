@@ -22,42 +22,49 @@ export default async function Compare() {
       {catalog === null ? (
         <CatalogUnavailable retryHref="/compare" />
       ) : catalog.length ? (
-        <div className="comparison-scroll" role="region" aria-label="在售商品对比" tabIndex={0}>
-          <table className="comparison-table">
-            <caption>在售商品</caption>
-            <thead>
-              <tr>
-                <th scope="col">套餐</th>
-                <th scope="col">服务内容</th>
-                <th scope="col">本次价格</th>
-              </tr>
-            </thead>
-            <tbody>
-              {catalog.map((product) => (
-                <tr key={product.id}>
-                  <th scope="row">
-                    <Link href={`/plans/${encodeURIComponent(product.id)}`}>{product.name}</Link>
-                  </th>
-                  <td>
-                    <p>{product.description || product.subtitle}</p>
-                    {product.features.length > 0 && (
-                      <ul>
-                        {product.features.map((feature) => (
-                          <li key={feature}>{feature}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </td>
-                  <td className="comparison-price">
-                    <PlanPrice product={product} variant="table" />
-                  </td>
+        <>
+          <p className="comparison-scroll-hint tiny muted">
+            左右滑动可查看完整服务内容与本次价格。
+          </p>
+          <div className="comparison-scroll" role="region" aria-label="在售商品对比" tabIndex={0}>
+            <table className="comparison-table">
+              <caption>在售商品</caption>
+              <thead>
+                <tr>
+                  <th scope="col">套餐</th>
+                  <th scope="col">服务内容</th>
+                  <th scope="col">本次价格</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {catalog.map((product) => (
+                  <tr key={product.id}>
+                    <th scope="row">
+                      <Link href={`/plans/${encodeURIComponent(product.id)}`}>{product.name}</Link>
+                    </th>
+                    <td>
+                      <p>{product.description || product.subtitle}</p>
+                      {product.features.length > 0 && (
+                        <ul>
+                          {product.features.map((feature) => (
+                            <li key={feature}>{feature}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                    <td className="comparison-price">
+                      <PlanPrice product={product} variant="table" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : (
-        <p>暂时没有上架的商品，请稍后再来。</p>
+        <p>
+          暂时没有上架的商品，请稍后再来，或先<Link href="/guide">查看购买指南</Link>。
+        </p>
       )}
       <h2>已有订阅，应该选哪个？</h2>
       <p>

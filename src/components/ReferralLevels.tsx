@@ -7,9 +7,7 @@ export function ReferralLevels({ referral }: { referral: AccountData['referral']
       <div className="referral-level-heading">
         <div>
           <span className="eyebrow">我的邀请等级</span>
-          <h2>
-            {referral.current.name} <Tag>返现 {referral.current.rateBps / 100}%</Tag>
-          </h2>
+          <h2>{referral.current.name}</h2>
           <p className="muted">
             已有 {referral.qualifiedInvites} 位有效邀请
             {referral.manual

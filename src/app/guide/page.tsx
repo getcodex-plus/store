@@ -10,7 +10,7 @@ export const generateMetadata = () =>
 export default function Guide() {
   return (
     <main className="container prose-page">
-      <div className="eyebrow">GET STARTED</div>
+      <div className="eyebrow">开始使用</div>
       <h1>ChatGPT 充值指南：账号准备、付款与查单</h1>
       <p className="lead">先确认账号，再付款。每一步都可以在订单中继续。</p>
       <h2>1. 选择套餐</h2>

@@ -14,7 +14,7 @@ export const dateTime = (value: string) =>
 export const statuses: Record<OrderStatus, { text: string; color: string }> = {
   cancelled: { text: '已取消', color: 'default' },
   unpaid: { text: '待付款', color: 'default' },
-  processing: { text: '充值中', color: 'processing' },
+  processing: { text: '正在充值', color: 'processing' },
   completed: { text: '充值完成', color: 'success' },
   needs_session: { text: '需更新账号信息', color: 'warning' },
   failed: { text: '充值异常', color: 'error' },

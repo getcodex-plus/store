@@ -43,7 +43,7 @@ export default async function Upgrade() {
         保留原订单页；如提示更新账号信息，请在原订单提交，无需再付款。更换设备时可用联系邮箱登录查单。
       </p>
       <div className="catalog-links">
-        <Link href="/guide">账号信息准备指南</Link>
+        <Link href="/guide">查看购买指南</Link>
         <Link href="/help/payment">付款与售后说明</Link>
       </div>
       <Support />

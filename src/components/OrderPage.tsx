@@ -14,6 +14,7 @@ import {
   Steps,
   Tag,
 } from 'antd'
+import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSite } from './Providers'
 import {
@@ -243,7 +244,7 @@ function OrderContent({ id }: { id: string }) {
       {order.status === 'refunded' && (
         <p className="support-note">
           {originalRefund
-            ? `渠道款 ${money(order.externalAmount)} 已按原支付方式退款，请核对原支付账户。${order.balanceAmount > 0 ? `原余额抵扣 ${money(order.balanceAmount)} 已退回站内钱包。` : ''}`
+            ? `渠道款 ${money(order.externalAmount)} 已按原支付方式退款，请核对原支付账户。${order.balanceAmount > 0 ? `原余额抵扣 ${money(order.balanceAmount)} 已退回本站钱包。` : ''}`
             : '退款已计入本站钱包，可用于本站消费。'}
           {(!originalRefund || order.balanceAmount > 0) && (
             <Link href="/wallet">查看钱包余额 →</Link>
@@ -251,7 +252,7 @@ function OrderContent({ id }: { id: string }) {
         </p>
       )}
       <Link href="/account" className="text-link">
-        ← 我的订单
+        <ArrowLeftOutlined /> 我的订单
       </Link>
       <div className="page-title">
         <Tag color={st.color}>{st.text}</Tag>
@@ -374,10 +375,11 @@ function OrderContent({ id }: { id: string }) {
                   title="取消订单并退回已抵扣余额？"
                   description="仅未发起渠道支付的订单可取消。"
                   okText="取消订单"
+                  okButtonProps={{ danger: true }}
                   cancelText="保留订单"
                   onConfirm={cancel}
                 >
-                  <Button type="text" disabled={busy}>
+                  <Button type="text" danger disabled={busy}>
                     取消订单
                   </Button>
                 </Popconfirm>
@@ -504,7 +506,7 @@ function OrderContent({ id }: { id: string }) {
               subTitle={
                 order.status === 'refunded'
                   ? originalRefund
-                    ? '请核对原支付账户及站内钱包的退款记录。'
+                    ? '请核对原支付账户及本站钱包的退款记录。'
                     : '退款已入账，可在本站钱包查看。'
                   : order.status === 'cancelled'
                     ? '已取消的订单不能继续支付。'

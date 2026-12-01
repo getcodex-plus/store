@@ -38,7 +38,8 @@ export function PasswordResetForm({
         <Form.Item
           name="newPassword"
           label="新密码"
-          rules={[{ required: true, min: 12, max: 128, message: '密码长度为 12–128 个字符' }]}
+          extra="密码长度为 12–128 个字符"
+          rules={[{ required: true, min: 12, max: 128, message: '请输入 12–128 个字符的新密码' }]}
         >
           <Input.Password autoComplete="new-password" />
         </Form.Item>
@@ -52,7 +53,7 @@ export function PasswordResetForm({
               validator(_, value) {
                 return value === getFieldValue('newPassword')
                   ? Promise.resolve()
-                  : Promise.reject(new Error('两次密码不一致'))
+                  : Promise.reject(new Error('两次输入的密码不一致，请重新输入相同的密码'))
               },
             }),
           ]}

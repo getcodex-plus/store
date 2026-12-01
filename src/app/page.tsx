@@ -120,7 +120,9 @@ export default async function Home() {
                 ))}
               </div>
             ) : (
-              <p>暂时没有上架的商品，请稍后再来。</p>
+              <p>
+                暂时没有上架的商品，请稍后再来，或先<Link href="/guide">查看购买指南</Link>。
+              </p>
             )}
           </div>
         </div>
@@ -176,7 +178,7 @@ export default async function Home() {
             <details key={q}>
               <summary>
                 {q}
-                <span>+</span>
+                <span aria-hidden="true">+</span>
               </summary>
               <p>{a}</p>
             </details>

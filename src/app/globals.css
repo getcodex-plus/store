@@ -22,9 +22,18 @@
   --inverse-hover: var(--neutral-800);
   --inverse-line: #ffffff25;
   --decoration: var(--neutral-300);
+  --border-strong: var(--neutral-300);
   --focus: var(--neutral-700);
   --warning: #946200;
   --warning-bg: #fff8e8;
+  --warning-border: #e8d3a3;
+  --danger: #b42318;
+  --danger-ink: #82150f;
+  --danger-bg: #fff2f0;
+  --danger-border: #ffccc7;
+  --promo: var(--neutral-950);
+  --promo-bg: var(--neutral-100);
+  --promo-border: var(--neutral-300);
   --text-caption: 12px;
   --text-ui: 14px;
   --text-body: 16px;
@@ -62,10 +71,25 @@ textarea {
   touch-action: manipulation;
 }
 .ant-app a[href]:focus-visible,
+.ant-app button:focus-visible,
 summary:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 4px;
   border-radius: 4px;
+}
+.prose-page a:not(.primary-link):not(.secondary-link):not(.text-link),
+.checkout-form a:not(.primary-link):not(.secondary-link):not(.text-link),
+.order-page a:not(.primary-link):not(.text-link) {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: from-font;
+  text-decoration-skip-ink: auto;
+}
+.prose-page a:not(.primary-link):not(.secondary-link):not(.text-link):hover,
+.checkout-form a:not(.primary-link):not(.secondary-link):not(.text-link):hover,
+.order-page a:not(.primary-link):not(.text-link):hover {
+  color: var(--accent-hover);
 }
 h1,
 h2,
@@ -121,7 +145,7 @@ svg {
   color: var(--accent);
 }
 .eyebrow {
-  font-size: 11px;
+  font-size: var(--text-caption);
   font-weight: 700;
   letter-spacing: 0.14em;
   color: var(--accent);
@@ -136,6 +160,9 @@ svg {
   background: var(--decoration);
   border-radius: 50%;
   flex-shrink: 0;
+}
+.status-dot.accent {
+  background: var(--accent);
 }
 .status-dot.amber {
   background: var(--warning);
@@ -240,7 +267,8 @@ svg {
   gap: 24px;
   align-items: center;
   border-radius: 999px;
-  padding: 14px 23px;
+  padding-block: 14px;
+  padding-inline: 23px 21px;
   font-size: 13px;
   font-weight: 600;
   transition:
@@ -426,7 +454,7 @@ svg {
   margin: 0;
 }
 .subtle-pill {
-  font-size: 10px;
+  font-size: var(--text-caption);
   white-space: nowrap;
   background: var(--surface-subtle);
   border: 1px solid var(--line);
@@ -515,7 +543,7 @@ svg {
   letter-spacing: -0.06em;
 }
 .price > span {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--muted);
 }
 .price .price-prefix {
@@ -545,7 +573,7 @@ svg {
 }
 .plan-card li > span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-caption);
   margin-inline-end: 10px;
 }
 .plan-detail {
@@ -660,6 +688,7 @@ svg {
   color: var(--muted);
   font-size: 18px;
   font-weight: 400;
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 .faq-list details[open] summary > span {
   transform: rotate(45deg);
@@ -690,20 +719,20 @@ svg {
 }
 .footer-content > div > p {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-caption);
   margin-block: 10px 5px;
 }
 .footer-links {
   display: flex;
   gap: 23px;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--muted);
   margin-inline-start: auto;
 }
 .footer-copy {
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--text-caption);
 }
 .page-content {
   padding-block: 64px;
@@ -880,6 +909,8 @@ svg {
   min-height: 32px;
   text-decoration: underline;
   text-underline-offset: 4px;
+  text-decoration-thickness: from-font;
+  text-decoration-skip-ink: auto;
 }
 .summary-details {
   margin-block: 20px;
@@ -981,10 +1012,17 @@ svg {
   }
 }
 .price,
+.detail-price,
 .summary-price,
 .payment-breakdown,
 .checkout-total,
-.payment-area h2 {
+.payment-area h2,
+.wallet-number,
+.withdrawal-review strong,
+.ant-statistic-content,
+.account-page .ant-table-tbody td,
+.otp-countdown-btn,
+.quote-expiry {
   font-variant-numeric: tabular-nums;
 }
 .checkout-page,
@@ -1274,7 +1312,7 @@ svg {
   font-weight: 600;
 }
 .wallet-primary p {
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--on-inverse-muted);
 }
 .wallet-primary .ant-btn {
@@ -1321,10 +1359,13 @@ svg {
   align-items: center;
   background: var(--surface-subtle);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 16px;
   padding: 10px 12px;
   margin-block: 22px 12px;
   flex-wrap: wrap;
+}
+.invite-link .ant-btn {
+  border-radius: 6px;
 }
 .invite-link code {
   font-size: 12px;
@@ -2295,10 +2336,11 @@ svg {
     grid-template-columns: 1fr;
   }
   .checkout-layout > aside {
-    order: -1;
+    display: contents;
   }
   .checkout-layout > aside .order-summary {
     display: block;
+    order: -1;
   }
   .order-summary .ant-card-body {
     padding: 20px;
@@ -2333,7 +2375,8 @@ svg {
     display: none;
   }
   .checkout-help {
-    display: none;
+    order: 2;
+    padding: 8px 4px 0;
   }
   .checkout-page {
     padding-top: 25px;
@@ -2512,7 +2555,7 @@ svg {
     flex-basis: 100%;
   }
   .page-title .eyebrow {
-    font-size: 10px;
+    font-size: var(--text-caption);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2581,7 +2624,7 @@ svg {
 .support-note {
   padding: 20px;
   margin: 24px 0;
-  border: 1px solid var(--border, #d4d4d4);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
   font-size: 14px;
   line-height: 1.8;
@@ -2603,12 +2646,23 @@ svg {
 .comparison-table a {
   text-decoration: underline;
   text-underline-offset: 4px;
+  text-decoration-thickness: from-font;
+  text-decoration-skip-ink: auto;
 }
 .purchase-support {
   padding-bottom: 64px;
 }
 .comparison-page {
   max-width: 1120px;
+}
+.comparison-scroll-hint {
+  display: none;
+  margin-bottom: 12px;
+}
+@media (max-width: 680px) {
+  .comparison-scroll-hint {
+    display: block;
+  }
 }
 .comparison-scroll {
   overflow-x: auto;
@@ -2620,16 +2674,16 @@ svg {
   font-size: 14px;
 }
 .comparison-table caption {
-  text-align: left;
+  text-align: start;
   padding: 16px 0;
   font-weight: 700;
 }
 .comparison-table th,
 .comparison-table td {
-  text-align: left;
+  text-align: start;
   vertical-align: top;
   padding: 18px 16px;
-  border-bottom: 1px solid #d4d4d4;
+  border-bottom: 1px solid var(--line);
 }
 .comparison-table th {
   min-width: 130px;
@@ -2674,16 +2728,16 @@ svg {
   margin-inline-start: 8px;
 }
 .coupon-banner {
-  padding: 9px 20px;
-  background: var(--warning-bg);
-  border-bottom: 1px solid #e8d3a3;
+  padding: 7px 20px;
+  background: var(--promo-bg);
+  border-bottom: 1px solid var(--promo-border);
   color: var(--ink);
   font-size: var(--text-caption);
 }
 .coupon-banner.invalid {
-  background: #fff2f0;
-  border-bottom-color: #ffccc7;
-  color: #82150f;
+  background: var(--danger-bg);
+  border-bottom-color: var(--danger-border);
+  color: var(--danger-ink);
 }
 .coupon-banner-inner {
   width: min(1280px, calc(100% - 40px));
@@ -2698,12 +2752,15 @@ svg {
 .coupon-banner-actions {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .coupon-banner-btn {
   border: 0;
   background: transparent;
-  padding: 2px 6px;
+  padding: 6px 10px;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
   color: inherit;
   font-size: var(--text-caption);
   font-weight: 600;
@@ -2716,7 +2773,7 @@ svg {
   padding: 2px 7px;
   border-radius: 5px;
   background: var(--surface);
-  border: 1px solid #e8d3a3;
+  border: 1px solid var(--promo-border);
   color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, monospace;
   font-size: 12px;
@@ -2744,10 +2801,10 @@ svg {
   align-items: center;
   padding: 3px 8px;
   border-radius: 6px;
-  background: var(--warning-bg);
-  border: 1px solid #e8d3a3;
-  color: var(--warning);
-  font-size: 11px;
+  background: var(--promo-bg);
+  border: 1px solid var(--promo-border);
+  color: var(--promo);
+  font-size: var(--text-caption);
   font-weight: 600;
   letter-spacing: 0;
   line-height: 1.35;
@@ -2761,7 +2818,7 @@ svg {
 }
 .coupon-threshold-hint {
   display: inline-block;
-  font-size: 11px;
+  font-size: var(--text-caption);
   color: var(--muted);
   font-weight: 400;
 }
@@ -2783,14 +2840,22 @@ svg {
 .checkout-coupon-box {
   margin-top: 22px;
   padding: 14px 16px;
-  border: 1px dashed var(--neutral-300);
+  border: 1px dashed var(--border-strong);
   border-radius: 10px;
   background: var(--surface-subtle);
+}
+.checkout-coupon-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: var(--text-ui);
+  font-weight: 500;
+  color: var(--ink);
 }
 .checkout-coupon-trigger {
   border: 0;
   background: transparent;
-  padding: 0;
+  padding: 6px 0;
+  min-height: 44px;
   width: 100%;
   display: flex;
   align-items: center;
@@ -2802,7 +2867,7 @@ svg {
   text-align: start;
 }
 .checkout-coupon-trigger:hover {
-  color: var(--warning);
+  color: var(--accent-hover);
 }
 .checkout-coupon-active {
   display: flex;
@@ -2834,20 +2899,21 @@ svg {
   padding-inline: 6px;
 }
 .coupon-saving-text {
-  color: var(--warning);
+  color: var(--promo);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .coupon-ineligible-text {
-  color: #b42318;
+  color: var(--danger);
 }
 .inline-link-btn {
   border: 0;
   background: transparent;
-  padding: 0;
+  padding: 4px 2px;
   color: var(--ink);
   font-weight: 600;
   text-decoration: underline;
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 .affiliate-coupon-list {

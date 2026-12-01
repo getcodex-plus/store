@@ -38,7 +38,7 @@ function SecurityContent() {
   const { message } = App.useApp()
   const [data, setData] = useState<SecurityData | null>(null)
   const [busy, setBusy] = useState(false)
-  const [name, setName] = useState('我的通行密钥')
+  const [name, setName] = useState('我的 Passkey')
   const [setup, setSetup] = useState<{ uri: string; secret: string } | null>(null)
   const [code, setCode] = useState('')
   const [securityAction, setSecurityAction] = useState<'enable' | 'disable' | 'totp' | null>(null)
@@ -101,6 +101,7 @@ function SecurityContent() {
               title="退出其他设备？"
               description="其他设备需要重新登录，当前设备不受影响。"
               okText="退出其他设备"
+              okButtonProps={{ danger: true }}
               cancelText="取消"
               onConfirm={() =>
                 action(async () => {
@@ -146,7 +147,7 @@ function SecurityContent() {
                 </div>
                 <div className="security-method">
                   <div>
-                    <h3>身份验证器（TOTP）</h3>
+                    <h3>身份验证器</h3>
                   </div>
                   {data.totp ? (
                     <Tag>默认方式</Tag>
@@ -156,7 +157,7 @@ function SecurityContent() {
                         setSecurityAction('totp')
                       }}
                     >
-                      设置 TOTP
+                      绑定身份验证器
                     </Button>
                   )}
                 </div>
@@ -167,7 +168,7 @@ function SecurityContent() {
             title={
               <Space>
                 <KeyOutlined />
-                Passkey 通行密钥
+                Passkey
               </Space>
             }
             className="mb-24"
@@ -178,7 +179,7 @@ function SecurityContent() {
                 {data.passkeys.map((p) => (
                   <li key={p.id}>
                     <div>
-                      <strong>{p.name || '通行密钥'}</strong>
+                      <strong>{p.name || 'Passkey'}</strong>
                       <span className="muted">添加于 {dateTime(p.createdAt)}</span>
                     </div>
                     <Popconfirm
@@ -189,6 +190,7 @@ function SecurityContent() {
                           : '你仍可使用其他登录方式。'
                       }
                       okText="移除 Passkey"
+                      okButtonProps={{ danger: true }}
                       cancelText="保留"
                       onConfirm={() =>
                         action(async () => {
@@ -206,7 +208,7 @@ function SecurityContent() {
               </ul>
             )}
             <label htmlFor="passkey-name" className="security-field-label">
-              通行密钥名称
+              Passkey 名称
             </label>
             <Space.Compact block>
               <Input
@@ -249,7 +251,10 @@ function SecurityContent() {
               <Form.Item
                 name="password"
                 label="新密码"
-                rules={[{ required: true, min: 12, max: 128, message: '密码长度为 12–128 个字符' }]}
+                extra="密码长度为 12–128 个字符"
+                rules={[
+                  { required: true, min: 12, max: 128, message: '请输入 12–128 个字符的新密码' },
+                ]}
               >
                 <Input.Password autoComplete="new-password" />
               </Form.Item>
@@ -258,12 +263,12 @@ function SecurityContent() {
                 label="确认密码"
                 dependencies={['password']}
                 rules={[
-                  { required: true },
+                  { required: true, message: '请再次输入新密码' },
                   ({ getFieldValue }) => ({
                     validator(_, value) {
                       return value === getFieldValue('password')
                         ? Promise.resolve()
-                        : Promise.reject(new Error('两次密码不一致'))
+                        : Promise.reject(new Error('两次输入的密码不一致，请重新输入相同的密码'))
                     },
                   }),
                 ]}
@@ -282,14 +287,21 @@ function SecurityContent() {
           securityAction === 'disable'
             ? '关闭二步验证'
             : securityAction === 'totp'
-              ? '设置身份验证器'
+              ? '绑定身份验证器'
               : '开启二步验证'
         }
         open={!!securityAction}
         onCancel={() => {
           setSecurityAction(null)
         }}
-        okText={securityAction === 'disable' ? '关闭二步验证' : '继续'}
+        okText={
+          securityAction === 'disable'
+            ? '关闭二步验证'
+            : securityAction === 'totp'
+              ? '开始绑定'
+              : '开启二步验证'
+        }
+        okButtonProps={securityAction === 'disable' ? { danger: true } : undefined}
         cancelText="取消"
         confirmLoading={busy}
         onOk={() =>
@@ -343,8 +355,11 @@ function SecurityContent() {
             </details>
           </div>
         )}
+        <label htmlFor="totp-setup-code" className="security-field-label mt-24">
+          动态验证码
+        </label>
         <Input
-          className="mt-24"
+          id="totp-setup-code"
           value={code}
           onChange={(e) => setCode(e.target.value)}
           maxLength={6}
@@ -360,7 +375,7 @@ function SecurityContent() {
           onClick={() =>
             action(async () => {
               authResult(await authClient.twoFactor.verifyTotp({ code }))
-              message.success('TOTP 已启用')
+              message.success('身份验证器已启用')
               setSetup(null)
               setCode('')
             })
