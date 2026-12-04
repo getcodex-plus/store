@@ -139,7 +139,9 @@ test('a variable-quantity offer waits for its account quote before a buyer can p
   await page.getByLabel('额度数量').fill('251')
   await page.getByRole('checkbox', { name: /我确认有权使用该账号/ }).check()
   await verifyPrice.click()
-  await expect(page.getByText('额度数量应为 250 至 250000 之间的整数，每次递增 250')).toBeVisible()
+  await expect(
+    page.locator('#checkout-error').getByText('额度数量应为 250 至 250000 之间的整数，每次递增 250'),
+  ).toBeVisible()
   expect(submissions).toHaveLength(0)
   await page.getByLabel('额度数量').fill('500')
   await verifyPrice.click()
