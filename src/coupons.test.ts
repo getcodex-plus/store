@@ -153,6 +153,47 @@ describe('coupon domain pricing and validation', () => {
     })
   })
 
+  it('enforces costFloor and minProfitFloor upgrade protection accurately', () => {
+    const baseCoupon = {
+      discountKind: 'fixed' as const,
+      discountValue: 5000, // ¥50 off
+      maxDiscountAmount: null,
+      minAmount: 0,
+      scopeMode: 'upgrade_only' as const,
+      productIds: [],
+    }
+    const target = {
+      product: { id: 'upgrade-pro20', upgrade: true },
+      listAmount: 20000, // ¥200 retail
+      costFloor: 16000, // ¥160 upstream cost
+      minProfitFloor: 17500, // ¥175 cost + ¥15 min profit
+    }
+    expect(
+      evaluateCouponPrice({ ...baseCoupon, upgradeProtection: 'cost' }, target),
+    ).toMatchObject({
+      eligible: true,
+      discountAmount: 4000,
+      finalAmount: 16000,
+      costFloorCapped: true,
+    })
+    expect(
+      evaluateCouponPrice({ ...baseCoupon, upgradeProtection: 'min_profit' }, target),
+    ).toMatchObject({
+      eligible: true,
+      discountAmount: 2500,
+      finalAmount: 17500,
+      costFloorCapped: true,
+    })
+    expect(
+      evaluateCouponPrice({ ...baseCoupon, upgradeProtection: 'none' }, target),
+    ).toMatchObject({
+      eligible: true,
+      discountAmount: 5000,
+      finalAmount: 15000,
+      costFloorCapped: false,
+    })
+  })
+
   it('formats human-readable benefit and scope descriptions', () => {
     expect(formatCouponBenefit({ discountKind: 'fixed', discountValue: 2500 })).toBe('立减 ¥25.00')
     expect(

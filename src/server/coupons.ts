@@ -293,10 +293,12 @@ export async function previewCoupon(
             reason: blockedReason,
           }
         } else {
+          const quoteSnapshot = snapshotSchema.safeParse(quote.pricingSnapshot).data
           const evaluated = evaluateCouponPrice(coupon, {
             product: { id: targetProduct.id, upgrade: targetProduct.upgrade },
             listAmount: quote.amount,
-            costFloor: snapshotSchema.safeParse(quote.pricingSnapshot).data?.costFloor,
+            costFloor: quoteSnapshot?.costFloor,
+            minProfitFloor: quoteSnapshot?.minProfitFloor,
           })
           quotePreview = {
             quoteId: quote.id,
@@ -344,6 +346,7 @@ export interface CouponValidationContext {
   product: Pick<Product, 'id' | 'upgrade'>
   listAmount: number
   costFloor?: number
+  minProfitFloor?: number
 }
 
 async function assertCouponEligible(client: DbClient, code: string, ctx: CouponValidationContext) {
@@ -420,6 +423,7 @@ async function assertCouponEligible(client: DbClient, code: string, ctx: CouponV
     product: ctx.product,
     listAmount: ctx.listAmount,
     costFloor: ctx.costFloor,
+    minProfitFloor: ctx.minProfitFloor,
   })
   if (!evaluated.eligible || evaluated.discountAmount <= 0) {
     throw new ApiError(409, evaluated.reason || '当前订单不满足此优惠码的使用条件')

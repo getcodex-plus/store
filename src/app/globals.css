@@ -2004,6 +2004,42 @@ svg {
 .withdrawal-channel-grid {
   row-gap: 24px;
 }
+.pricing-preview-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-muted, #f6f7f9);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.pricing-sample-list {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface-muted, #f6f7f9);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.pricing-sample-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: baseline;
+}
+.pricing-profit-positive {
+  color: #15803d;
+}
+.pricing-profit-warn {
+  color: #b45309;
+}
+.pricing-profit-loss {
+  color: #b91c1c;
+  font-weight: 600;
+}
 .mobile-menu {
   display: none;
 }

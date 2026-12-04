@@ -50,16 +50,21 @@ import { UserAvatar } from './UserAvatar'
 import { WithdrawalEstimate } from './WithdrawalEstimate'
 import { RefundDialog } from './RefundDialog'
 import { CouponManager } from './CouponManager'
+import { PricingManager } from './PricingManager'
 import { ReferralTierEditor } from './ReferralTierEditor'
 import { useBrand, useSite } from './Providers'
 import { api, channels, dateTime, money, orderStatusLabel } from '../lib'
 import { refundNeedsReview } from '../refunds'
-import { defaultPaymentLimits } from '../pricing'
+import {
+  defaultPaymentLimits,
+  defaultPricingPolicy,
+  formatMarkupRuleSummary,
+  normalizePricingPolicy,
+} from '../pricing'
 import type {
   AdminData,
   AdminOrder,
   Order,
-  Product,
   User,
   Withdrawal,
   WithdrawalChannels,
@@ -294,8 +299,8 @@ function AdminContent() {
     setBusy(true)
     try {
       await api(`/admin/${path}`, body)
-      if (path === 'settings') {
-        settingsDirty.current = false
+      if (path === 'settings' || path === 'pricing') {
+        if (path === 'settings') settingsDirty.current = false
         router.refresh()
       }
       await load()
@@ -590,8 +595,8 @@ function AdminContent() {
                     ? '管理立减与折扣优惠码、推广员专属券、名额锁与分享链接。'
                     : page === 'products'
                       ? site.mode === 'demo'
-                        ? '当前为本地演示目录，不会向 Misebako 下单。'
-                        : '本站只展示已选的 Misebako 商品。请在 Misebako 修改商品、定价和上架状态。'
+                        ? '当前为本地演示目录，可测试全局加价策略与单品价格调整，不会向 Misebako 下单。'
+                        : '管理下游加价策略与单商品售价；上游商品上架与供货仍在 Misebako 维护。'
                       : page === 'integrations'
                         ? '管理收款渠道、邮件服务和人机验证。'
                         : '管理记录与配置，所有关键操作均保留审计记录。'}
@@ -854,66 +859,18 @@ function AdminContent() {
                 />
               )}
               {page === 'products' && (
-                <Card
-                  title={site.mode === 'demo' ? '本地演示目录' : 'Misebako 商品目录'}
-                  extra={<Tag>只读</Tag>}
-                >
-                  {data.catalogUnavailable ? (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      title="商品目录暂不可用"
-                      description="请检查 Misebako 连接和允许上架的 SKU 配置，然后刷新。本次未展示本地缓存价格。"
-                    />
-                  ) : (
-                    <Table<Product>
-                      rowKey="id"
-                      dataSource={data.products}
-                      scroll={{ x: 680 }}
-                      pagination={false}
-                      locale={{ emptyText: '当前没有可展示的商品' }}
-                      columns={[
-                        {
-                          title: '商品 / SKU',
-                          dataIndex: 'name',
-                          render: (_, product) => (
-                            <div>
-                              <strong>{product.name}</strong>
-                              <div className="tiny muted mono wrap-anywhere">{product.id}</div>
-                            </div>
-                          ),
-                        },
-                        {
-                          title: '服务类型',
-                          dataIndex: 'upgrade',
-                          render: (upgrade: boolean) => (upgrade ? '订阅升级' : '账号直充'),
-                        },
-                        {
-                          title: '目录价格（原币）',
-                          key: 'price',
-                          render: (_, product) =>
-                            product.pricingMode === 'input'
-                              ? `按账号报价 · ${product.priceCurrency}`
-                              : product.priceStatus === 'pending' || product.price <= 0
-                                ? `暂无有效报价 · ${product.priceCurrency}`
-                                : `${product.priceCurrency} ${(product.price / 100).toFixed(2)}`,
-                        },
-                        {
-                          title: '状态',
-                          key: 'availability',
-                          render: (_, product) =>
-                            !product.enabled ? (
-                              <Tag>已下架</Tag>
-                            ) : product.priceStatus === 'pending' ? (
-                              <Tag color="warning">暂不可售</Tag>
-                            ) : (
-                              <Tag color="success">已上架</Tag>
-                            ),
-                        },
-                      ]}
-                    />
-                  )}
-                </Card>
+                <PricingManager
+                  mode={site.mode}
+                  products={data.products}
+                  catalogUnavailable={data.catalogUnavailable}
+                  policy={normalizePricingPolicy(data.settings.pricing ?? defaultPricingPolicy)}
+                  exchangeRate={data.exchangeRate}
+                  canReadPricing={can('settings:read')}
+                  canWritePricing={can('settings:write')}
+                  busy={busy}
+                  onSavePricing={(nextPolicy, done) => mutate('pricing', nextPolicy, done)}
+                  onRefreshFx={() => mutate('exchange-rates/refresh', {})}
+                />
               )}
               {page === 'users' && (
                 <Card>
@@ -1479,6 +1436,29 @@ function AdminContent() {
                       请求刷新汇率
                     </Button>
                     <p className="tiny muted">后台每小时获取汇率，订单以确认时的人民币价格为准。</p>
+                    <h3>定价与加价策略</h3>
+                    {(() => {
+                      const currentPricing = normalizePricingPolicy(data.settings.pricing)
+                      const overrideCount = Object.keys(currentPricing.overrides).length
+                      return (
+                        <div className="mb-24">
+                          <p className="muted">
+                            汇率来源：
+                            {currentPricing.fxMode === 'manual'
+                              ? `手动固定汇率（1 USD = ${(currentPricing.fxRateBps / 10_000).toFixed(4)} CNY）`
+                              : '自动汇率'}
+                            {' · '}默认加价：{formatMarkupRuleSummary(currentPricing.defaultRule)}
+                            {overrideCount > 0 ? ` · 单品单独调价 ${overrideCount} 项` : ''}
+                          </p>
+                          <Button
+                            disabled={!can('products:read')}
+                            onClick={() => navigate('products')}
+                          >
+                            前往商品目录调整价格 →
+                          </Button>
+                        </div>
+                      )
+                    })()}
                     <h3>服务联系</h3>
                     <Form.Item
                       name="supportEmail"

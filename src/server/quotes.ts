@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { FunnelSource } from '../funnel'
 import { parseSession } from '../lib'
-import { convertedSubscriptionPrice } from '../pricing'
+import { priceOffer } from '../pricing'
 import {
   BILLING_NAME_KEY,
   compactQuoteFieldAnswers,
@@ -11,7 +11,7 @@ import {
 } from '../quote-fields'
 import type { Product, Quote } from '../types'
 import type { Quote as QuoteRecord } from '../generated/prisma/client'
-import { catalogProduct, saleProduct } from './catalog'
+import { catalogProduct, loadPricingPolicy, saleProduct } from './catalog'
 import { ApiError, demo } from './config'
 import { id } from './crypto'
 import { jsonInput } from './data'
@@ -32,6 +32,8 @@ export const snapshotSchema = z.object({
   upstreamTotalMinor: z.string().regex(/^\d+$/).optional(),
   upstreamCurrency: z.enum(['USD', 'CNY']).optional(),
   costFloor: z.int().positive().optional(),
+  minProfitFloor: z.int().positive().optional(),
+  pricingStrategy: z.enum(['default', 'override_markup', 'override_fixed']).optional(),
   accountMask: z.string().optional(),
   eligibilitySummary: z.string().optional(),
 })
@@ -123,10 +125,25 @@ export async function quote(
           { code: 'quote_billing_name_invalid', fieldKey: BILLING_NAME_KEY },
         )
     }
-    const rate = product.priceCurrency === 'USD' ? await exchangeRate(true) : undefined
-    const amount = rate
-      ? convertedSubscriptionPrice(product.price, rate.rateE8, product.roundingStep)
-      : product.price
+    if (product.price <= 0) throw new ApiError(409, '此演示商品未配置示例报价')
+    const policy = await loadPricingPolicy()
+    const rate =
+      product.priceCurrency === 'USD' && policy.fxMode === 'auto'
+        ? await exchangeRate(true)
+        : undefined
+    let priced: ReturnType<typeof priceOffer>
+    try {
+      priced = priceOffer({
+        baseMinor: product.price,
+        currency: product.priceCurrency,
+        rateE8: rate?.rateE8,
+        policy,
+        product,
+      })
+    } catch {
+      throw new ApiError(409, '商品报价超出可交易范围')
+    }
+    const amount = priced.retailCny
     if (!amount) throw new ApiError(409, '此演示商品未配置示例报价')
     return transaction(async (client) => {
       const record = await client.quote.create({
@@ -137,7 +154,13 @@ export async function quote(
           expiresAt: new Date(
             Math.min(Date.now() + 9 * 60_000, rate ? Date.parse(rate.expiresAt) : Infinity),
           ),
-          pricingSnapshot: jsonInput({ mode: 'demo', costFloor: amount, exchangeRate: rate }),
+          pricingSnapshot: jsonInput({
+            mode: 'demo',
+            costFloor: priced.costCny,
+            minProfitFloor: priced.minProfitFloor,
+            pricingStrategy: priced.strategy,
+            exchangeRate: rate,
+          }),
         },
       })
       await quoteReadyEvent(client, record)
@@ -174,7 +197,7 @@ export async function quote(
 export async function readQuote(quoteId: string, browser: string): Promise<Quote> {
   const record = await db.quote.findFirst({
     where: { id: quoteId, browserDigest: browser },
-    include: { product: { select: { quoteFields: true } } },
+    include: { product: { select: { quoteFields: true, pricingMode: true, upgrade: true } } },
   })
   if (!record) throw new ApiError(404, '未找到本次报价')
   if (record.expiresAt.getTime() <= Date.now()) throw new ApiError(409, '报价已过期，请重新询价')
@@ -226,8 +249,26 @@ export async function readQuote(quoteId: string, browser: string): Promise<Quote
     throw new ApiError(502, '报价与所选商品不符，请重新询价')
   const total = purchasableMinor(offer.total)
   if (!total) throw new ApiError(409, '商品报价超出可交易范围')
-  const rate = offer.currency === 'USD' ? await exchangeRate(true) : undefined
-  const amount = rate ? convertedSubscriptionPrice(total, rate.rateE8, 1) : total
+  const policy = await loadPricingPolicy()
+  const rate =
+    offer.currency === 'USD' && policy.fxMode === 'auto' ? await exchangeRate(true) : undefined
+  let priced: ReturnType<typeof priceOffer>
+  try {
+    priced = priceOffer({
+      baseMinor: total,
+      currency: offer.currency,
+      rateE8: rate?.rateE8,
+      policy,
+      product: {
+        id: record.productId,
+        pricingMode: record.product?.pricingMode === 'fixed' ? 'fixed' : 'input',
+        upgrade: Boolean(record.product?.upgrade),
+      },
+    })
+  } catch {
+    throw new ApiError(409, '商品报价超出可交易范围')
+  }
+  const amount = priced.retailCny
   const expiresAt = new Date(
     Math.min(Date.parse(offer.expiresAt), rate ? Date.parse(rate.expiresAt) : Infinity),
   )
@@ -244,7 +285,11 @@ export async function readQuote(quoteId: string, browser: string): Promise<Quote
           mode: 'misebako',
           upstreamTotalMinor: offer.total,
           upstreamCurrency: offer.currency,
-          costFloor: amount,
+          costFloor: priced.costCny,
+          minProfitFloor: priced.minProfitFloor,
+          pricingStrategy: priced.strategy,
+          fxMode: policy.fxMode,
+          fxRateE8: priced.effectiveRateE8,
           exchangeRate: rate,
           accountMask: offer.accountMask,
           eligibilitySummary: offer.eligibilitySummary,

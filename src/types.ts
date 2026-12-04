@@ -241,6 +241,30 @@ export interface ReferralTier {
   minimumInvites: number
   rateBps: number
 }
+export type RoundingStep = 1 | 10 | 100 | 1000
+export interface MarkupRule {
+  markupBps: number
+  serviceFee: number
+  minimumProfit: number
+  minimum: number
+  roundingStep: RoundingStep
+}
+export type SkuPricingOverride =
+  | ({
+      mode: 'markup'
+    } & MarkupRule)
+  | {
+      mode: 'fixed'
+      fixedPrice: number
+      protectCost: boolean
+      minimumProfit: number
+    }
+export interface PricingPolicy {
+  fxMode: 'auto' | 'manual'
+  fxRateBps: number
+  defaultRule: MarkupRule
+  overrides: Record<string, SkuPricingOverride>
+}
 export interface Settings {
   brandName?: string
   brandLogo?: string
@@ -259,6 +283,7 @@ export interface Settings {
   epayVersion?: 'epay_v1' | 'epay_v2'
   emailProvider: 'smtp' | 'resend' | 'sendflare'
   paymentLimits?: Partial<Record<Exclude<Channel, 'balance'>, { min: number; max: number }>>
+  pricing?: PricingPolicy
 }
 export interface Audit {
   id: string

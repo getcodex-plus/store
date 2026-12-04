@@ -58,7 +58,7 @@ import { createPayment, refundXorpay, type Receipt } from './integrations/paymen
 import { refundInputSchema, refundReviewDelayMs } from '../refunds'
 import type { Order as OrderRecord, Quote as QuoteRecord } from '../generated/prisma/client'
 import { money, parseSession } from '../lib'
-import { paymentLimitError } from '../pricing'
+import { normalizePricingPolicy, paymentLimitError } from '../pricing'
 import {
   exchangeRate,
   exchangeRateStatus,
@@ -97,6 +97,7 @@ export async function settings(): Promise<Settings> {
     referralTiers,
     rateBps: referralTiers[0].rateBps,
     withdrawalChannels: withdrawalChannels(conf),
+    pricing: normalizePricingPolicy(conf.pricing),
   }
 }
 async function qualifiedInvites(userId: string, client: DbClient = db) {
@@ -207,13 +208,15 @@ export async function newOrder(
           select: { id: true, upgrade: true },
         })
         if (prod) {
+          const snapshot = snapshotSchema.safeParse(storedQuote.pricingSnapshot).data
           precheckedCoupon = await precheckCouponForOrder(normalizedCouponCode, {
             user,
             contactEmail,
             targetEmail: storedQuote.email,
             product: prod,
             listAmount: storedQuote.amount,
-            costFloor: snapshotSchema.safeParse(storedQuote.pricingSnapshot).data?.costFloor,
+            costFloor: snapshot?.costFloor,
+            minProfitFloor: snapshot?.minProfitFloor,
           })
         }
       }
@@ -274,6 +277,7 @@ export async function newOrder(
           select: { id: true },
         }))
       if (!targetCoupon) throw new ApiError(409, '优惠码不存在或已停用')
+      const quoteSnapshot = snapshotSchema.safeParse(quoteRecord.pricingSnapshot).data
       reservedCoupon = await reserveCouponInTransaction(
         client,
         targetCoupon.id,
@@ -285,7 +289,8 @@ export async function newOrder(
           targetEmail: quoteRecord.email,
           product: { id: productRecord.id, upgrade: productRecord.upgrade },
           listAmount: baseListAmount,
-          costFloor: snapshotSchema.safeParse(quoteRecord.pricingSnapshot).data?.costFloor,
+          costFloor: quoteSnapshot?.costFloor,
+          minProfitFloor: quoteSnapshot?.minProfitFloor,
         },
       )
     }

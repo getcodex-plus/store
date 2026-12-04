@@ -1,5 +1,5 @@
-import { convertedSubscriptionPrice } from '../pricing'
-import type { Product } from '../types'
+import { defaultPricingPolicy, normalizePricingPolicy, priceOffer } from '../pricing'
+import type { PricingPolicy, Product } from '../types'
 import { ApiError, demo } from './config'
 import { productView } from './data'
 import { db } from './db'
@@ -7,6 +7,14 @@ import { exchangeRate } from './exchange-rates'
 import { fetchMisebakoCatalog, purchasableMinor } from './integrations/misebako'
 
 type Catalog = Awaited<ReturnType<typeof fetchMisebakoCatalog>>
+
+export async function loadPricingPolicy(): Promise<PricingPolicy> {
+  if (!db.setting?.findUnique) return defaultPricingPolicy
+  const record = await db.setting.findUnique({ where: { id: 1 }, select: { body: true } })
+  const body = record?.body
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return defaultPricingPolicy
+  return normalizePricingPolicy((body as Record<string, unknown>).pricing)
+}
 
 export function catalogProduct(
   item: Catalog['items'][number],
@@ -53,21 +61,49 @@ export async function saleProduct(id: string) {
 export async function products(all = false): Promise<Product[]> {
   const catalog = await sourceProducts(all)
   if (all) return catalog
-  const needsRate = catalog.some((item) => item.priceCurrency === 'USD' && item.price > 0)
+  const policy = await loadPricingPolicy()
+  const needsRate =
+    policy.fxMode === 'auto' &&
+    catalog.some(
+      (item) =>
+        item.pricingMode !== 'input' &&
+        !item.upgrade &&
+        item.priceCurrency === 'USD' &&
+        item.price > 0,
+    )
   const rate = needsRate ? await exchangeRate() : undefined
   return catalog.map((item) => {
-    if (item.priceCurrency !== 'USD' || item.pricingMode === 'input') return item
-    let price = 0
-    if (rate && item.price > 0) {
-      try {
-        price = convertedSubscriptionPrice(item.price, rate.rateE8, item.roundingStep)
-      } catch {}
+    if (item.pricingMode === 'input' || item.upgrade) return item
+    if (item.price <= 0) {
+      return item.priceCurrency === 'USD'
+        ? { ...item, price: 0, priceCurrency: 'CNY', priceStatus: 'pending' }
+        : item
     }
-    return {
-      ...item,
-      price,
-      priceCurrency: 'CNY',
-      priceStatus: price && item.priceStatus !== 'pending' ? 'ready' : 'pending',
+    if (item.priceCurrency === 'USD' && policy.fxMode === 'auto' && !rate) {
+      return { ...item, price: 0, priceCurrency: 'CNY', priceStatus: 'pending' }
+    }
+    try {
+      const priced = priceOffer({
+        baseMinor: item.price,
+        currency: item.priceCurrency,
+        rateE8: rate?.rateE8,
+        policy,
+        product: item,
+      })
+      return {
+        ...item,
+        price: priced.retailCny,
+        priceCurrency: 'CNY',
+        roundingStep: priced.roundingStep,
+        priceStatus: priced.retailCny > 0 && item.priceStatus !== 'pending' ? 'ready' : 'pending',
+      }
+    } catch {
+      return {
+        ...item,
+        price: 0,
+        priceCurrency: 'CNY',
+        priceStatus: 'pending',
+      }
     }
   })
 }

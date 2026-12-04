@@ -44,6 +44,7 @@ import { recordView } from '../../../server/funnel'
 import { referralTiersSchema, withdrawalChannelsSchema } from '../../../server/referral-policy'
 import { defaultReferralTiers } from '../../../referral'
 import { withdrawalChannels } from '../../../withdrawals'
+import { normalizePricingPolicy, pricingPolicySchema } from '../../../pricing'
 import { updateAdminUser } from '../../../server/admin-users'
 import { adminQuerySchema } from '../../../server/admin-query'
 import { accountHistory, accountHistoryQuery } from '../../../server/account-history'
@@ -259,6 +260,7 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
       const permissionMap: Record<string, Permission> = {
         'admin/integrations': 'integrations:write',
         'admin/coupons': 'coupons:write',
+        'admin/pricing': 'settings:write',
         'admin/settings': 'settings:write',
         'admin/exchange-rates/refresh': 'settings:write',
         'admin/users': 'users:write',
@@ -350,6 +352,25 @@ async function handle(request: NextRequest, context: { params: Promise<{ path: s
         await requestExchangeRefresh()
         await transaction((client) => audit(admin.email, '请求刷新汇率', 'USD_CNY', client))
         result = { queued: true }
+      } else if (path === 'admin/pricing' && method === 'POST') {
+        const pricing = normalizePricingPolicy(pricingPolicySchema.parse(data))
+        await transaction(async (client) => {
+          await lockSettings(client)
+          const current = settingsData(
+            (await client.setting.findUniqueOrThrow({ where: { id: 1 } })).body,
+          )
+          await client.setting.update({
+            where: { id: 1 },
+            data: {
+              body: jsonInput({
+                ...current,
+                pricing,
+              }),
+            },
+          })
+          await audit(admin.email, '更新定价与加价策略', 'pricing', client)
+        })
+        result = { saved: true, pricing }
       } else if (path === 'admin/settings' && method === 'POST') {
         const conf = z
           .object({

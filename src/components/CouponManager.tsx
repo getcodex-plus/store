@@ -361,7 +361,13 @@ export function CouponManager({
                       {c.firstOrderOnly && <Tag>仅首单</Tag>}
                       {c.requireLogin && <Tag>需登录</Tag>}
                       {c.scopeMode !== 'recharge_only' && (
-                        <Tag>{c.upgradeProtection === 'none' ? '升级不保本' : '升级成本保护'}</Tag>
+                        <Tag>
+                          {c.upgradeProtection === 'none'
+                            ? '升级不保本'
+                            : c.upgradeProtection === 'min_profit'
+                              ? '升级保留最低毛利'
+                              : '升级成本保护'}
+                        </Tag>
                       )}
                       {!c.allowReferral && !c.affiliateEmail && <Tag>不叠邀请返现</Tag>}
                     </Space>

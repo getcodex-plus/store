@@ -156,6 +156,7 @@ export function evaluateCouponPrice(
     product: Pick<Product, 'id' | 'upgrade'>
     listAmount: number
     costFloor?: number
+    minProfitFloor?: number
   },
 ): Omit<CouponItemPreview, 'productId'> {
   const { product, listAmount } = target
@@ -205,7 +206,11 @@ export function evaluateCouponPrice(
   }
   const rawDiscount = rawCouponDiscount(coupon, listAmount)
   const protectedUpgrade = product.upgrade && coupon.upgradeProtection !== 'none'
-  const floor = protectedUpgrade ? (target.costFloor ?? listAmount) : 1
+  const floor = !protectedUpgrade
+    ? 1
+    : coupon.upgradeProtection === 'min_profit'
+      ? (target.minProfitFloor ?? target.costFloor ?? listAmount)
+      : (target.costFloor ?? listAmount)
   const maxAllowedDiscount = Math.max(0, listAmount - Math.max(1, floor))
   const discountAmount = Math.min(rawDiscount, maxAllowedDiscount)
   if (discountAmount <= 0) {

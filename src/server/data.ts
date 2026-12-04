@@ -68,7 +68,7 @@ export function settingsData(value: Prisma.JsonValue): Settings {
     .parse(value) as Settings
 }
 
-export function publicSettingsView(settings: Settings): Omit<Settings, 'brandLogo'> {
+export function publicSettingsView(settings: Settings): Omit<Settings, 'brandLogo' | 'pricing'> {
   return {
     brandName: settings.brandName,
     rateBps: settings.rateBps,
