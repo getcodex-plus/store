@@ -22,7 +22,7 @@ export function catalogProduct(
 ): Product {
   return {
     id: item.id,
-    name: item.title,
+    name: item.displayName,
     subtitle: item.upgrade ? '订阅升级' : '账号直充',
     description: item.description,
     price: purchasableMinor(item.unitMinor) ?? 0,

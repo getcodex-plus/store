@@ -31,7 +31,9 @@ import { products } from './catalog'
 const upstreamItems = [
   {
     id: 'direct-plus',
-    title: 'ChatGPT Plus',
+    title: '埃及',
+    displayName: 'ChatGPT Plus',
+    product: { id: 'chatgpt-plus', name: 'ChatGPT Plus' },
     description: 'Plus',
     pricingMode: 'FIXED' as const,
     unitMinor: '1800',
@@ -43,7 +45,9 @@ const upstreamItems = [
   },
   {
     id: 'direct-go',
-    title: 'ChatGPT Go',
+    title: '埃及',
+    displayName: 'ChatGPT Go',
+    product: { id: 'chatgpt-go', name: 'ChatGPT Go' },
     description: 'Go',
     pricingMode: 'FIXED' as const,
     unitMinor: '500',
@@ -55,7 +59,9 @@ const upstreamItems = [
   },
   {
     id: 'upgrade-pro',
-    title: 'Pro Upgrade',
+    title: '升级至 Pro 100',
+    displayName: 'ChatGPT 升级',
+    product: { id: 'chatgpt-upgrade', name: 'ChatGPT 升级' },
     description: 'Upgrade',
     pricingMode: 'INPUT' as const,
     unitMinor: null,
@@ -103,12 +109,14 @@ describe('storefront catalog pricing application', () => {
     expect(mocks.exchangeRate).not.toHaveBeenCalled()
     // direct-plus: fixed override ¥158.00 (cost $18 * 7.2 = ¥129.60, floor ¥139.60 <= ¥158.00)
     expect(storefront.find((item) => item.id === 'direct-plus')).toMatchObject({
+      name: 'ChatGPT Plus',
       price: 15800,
       priceCurrency: 'CNY',
       priceStatus: 'ready',
     })
     // direct-go: $5 * 7.2 = ¥36.00 cost -> 10%+¥5=¥44.60 vs minProfit ¥10 -> ¥46.00
     expect(storefront.find((item) => item.id === 'direct-go')).toMatchObject({
+      name: 'ChatGPT Go',
       price: 4600,
       priceCurrency: 'CNY',
       priceStatus: 'ready',

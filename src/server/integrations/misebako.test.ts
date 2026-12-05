@@ -82,6 +82,57 @@ describe('Misebako native buyer contract', () => {
     expect(new Headers(fetcher.mock.calls[0][1]?.headers).has('Authorization')).toBe(false)
   })
 
+  it('uses upstream product.name as displayName and disambiguates multiple SKUs under the same product', async () => {
+    vi.stubEnv(
+      'MISEBAKO_DIRECT_SKUS',
+      'chatgpt-plus-eg-direct,chatgpt-upgrade-plus-direct,chatgpt-upgrade-pro-100-direct,legacy-no-product',
+    )
+    vi.stubEnv('MISEBAKO_UPGRADE_SKUS', 'chatgpt-upgrade-plus-direct,chatgpt-upgrade-pro-100-direct')
+    fetcher.mockResolvedValueOnce(
+      wire({
+        currency: 'USD',
+        items: [
+          {
+            ...offer,
+            id: 'chatgpt-plus-eg-direct',
+            title: '埃及',
+            product: { id: 'chatgpt-plus', name: 'ChatGPT Plus' },
+            pricingMode: 'FIXED',
+            unitMinor: '1800',
+            merchantFixedPrice: true,
+          },
+          {
+            ...offer,
+            id: 'chatgpt-upgrade-plus-direct',
+            title: '升级至 Plus',
+            product: { id: 'chatgpt-upgrade', name: 'ChatGPT 升级' },
+          },
+          {
+            ...offer,
+            id: 'chatgpt-upgrade-pro-100-direct',
+            title: '升级至 Pro 100',
+            product: { id: 'chatgpt-upgrade', name: 'ChatGPT 升级' },
+          },
+          {
+            ...offer,
+            id: 'legacy-no-product',
+            title: 'Fallback SKU Title',
+            pricingMode: 'FIXED',
+            unitMinor: '500',
+            merchantFixedPrice: true,
+          },
+        ],
+      }),
+    )
+    const catalog = await fetchMisebakoCatalog()
+    expect(catalog.items.map(({ id, displayName }) => ({ id, displayName }))).toEqual([
+      { id: 'chatgpt-plus-eg-direct', displayName: 'ChatGPT Plus' },
+      { id: 'chatgpt-upgrade-plus-direct', displayName: 'ChatGPT 升级 · 升级至 Plus' },
+      { id: 'chatgpt-upgrade-pro-100-direct', displayName: 'ChatGPT 升级 · 升级至 Pro 100' },
+      { id: 'legacy-no-product', displayName: 'Fallback SKU Title' },
+    ])
+  })
+
   it('fails closed without an explicit source allowlist and when upgrade SKUs are outside it', async () => {
     vi.stubEnv('MISEBAKO_DIRECT_SKUS', '')
     await expect(fetchMisebakoCatalog()).rejects.toMatchObject({ status: 503 })

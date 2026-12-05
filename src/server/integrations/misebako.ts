@@ -39,6 +39,12 @@ const catalogItem = z.object({
   id: sku,
   title: z.string().min(1),
   description: z.string(),
+  product: z
+    .object({
+      id: sku,
+      name: z.string().trim().min(1),
+    })
+    .optional(),
   pricingMode: z.enum(['FIXED', 'INPUT']),
   unitMinor: minor.nullable(),
   quoteFields: z
@@ -266,7 +272,25 @@ export async function fetchMisebakoCatalog() {
   })
   if (new Set(items.map((item) => item.id)).size !== items.length)
     throw new MisebakoError('invalid_response')
-  return { currency: 'USD' as const, items }
+  const productCounts = new Map<string, number>()
+  for (const item of items) {
+    if (item.product) {
+      productCounts.set(item.product.id, (productCounts.get(item.product.id) ?? 0) + 1)
+    }
+  }
+  return {
+    currency: 'USD' as const,
+    items: items.map((item) => {
+      const skuTitle = item.title.trim()
+      const productName = item.product?.name
+      const displayName = !productName
+        ? skuTitle
+        : (productCounts.get(item.product!.id) ?? 0) > 1 && skuTitle && skuTitle !== productName
+          ? `${productName} · ${skuTitle}`
+          : productName
+      return { ...item, displayName }
+    }),
+  }
 }
 
 export async function createMisebakoPriceRequest(skuId: string, inputs: Record<string, string>) {
