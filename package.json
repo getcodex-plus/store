@@ -3,7 +3,7 @@
   "description": "Self-hosted Misebako storefront for direct purchases and subscription upgrades, with local payments and referrals.",
   "private": true,
   "license": "Apache-2.0",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "homepage": "https://github.com/getcodex-plus/store#readme",
   "repository": {
     "type": "git",
