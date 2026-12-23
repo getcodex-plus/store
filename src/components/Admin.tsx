@@ -121,6 +121,7 @@ const navigationGroups = [
 const providerNames: Record<IntegrationKind, string> = {
   xorpay: 'XorPay',
   gmpay: 'GMPay',
+  stapleport: 'Stapleport Collect',
   epay_v1: '易支付 v1',
   epay_v2: '易支付 v2',
   smtp: 'SMTP 邮件',
@@ -130,6 +131,7 @@ const providerNames: Record<IntegrationKind, string> = {
 }
 const providerDetails: Record<IntegrationKind, { icon: string; description: string }> = {
   xorpay: { icon: 'X', description: '支付宝和微信收款。' },
+  stapleport: { icon: '₮', description: 'BSC USDT 收款或 USDSP 测试，需自建专用 EPay 网关。' },
   gmpay: { icon: '₮', description: '加密货币收款。' },
   epay_v1: { icon: '易', description: '支付宝和微信收款。当前协议 v1（MD5）。' },
   epay_v2: { icon: '易', description: '支付宝和微信收款。当前协议 v2（RSA-SHA256）。' },
@@ -143,6 +145,11 @@ const publicFields: Record<IntegrationKind, [string, string, string][]> = {
   gmpay: [
     ['url', '网关地址', 'https://pay.example.com'],
     ['pid', '商户 PID', '数字商户号'],
+  ],
+  stapleport: [
+    ['url', '自建网关根地址', 'https://pay.example.com'],
+    ['pid', '商户 PID', '数字商户号'],
+    ['fenPerUsdt', '每单位对应人民币分（USDT 或测试 USDSP）', '如 720 表示 7.20 元'],
   ],
   epay_v1: [
     ['url', '网关地址', 'https://pay.example.com'],
@@ -164,6 +171,7 @@ const publicFields: Record<IntegrationKind, [string, string, string][]> = {
 }
 const secretFields: Record<IntegrationKind, [string, string][]> = {
   xorpay: [['secret', 'App Secret']],
+  stapleport: [['key', 'EPay Key']],
   gmpay: [['secret', 'API Secret']],
   epay_v1: [['key', '商户密钥（MD5）']],
   epay_v2: [
@@ -270,6 +278,7 @@ function AdminContent() {
       settingsForm.setFieldsValue({
         ...data.settings,
         withdrawalChannels: withdrawalChannels(data.settings),
+        cryptoProvider: data.settings.cryptoProvider ?? 'gmpay',
         fiatProvider: data.settings.fiatProvider.startsWith('epay_') ? 'epay' : 'xorpay',
         tierRules: (data.settings.referralTiers ?? defaultReferralTiers).map((tier) => ({
           ...tier,
@@ -748,7 +757,12 @@ function AdminContent() {
                           {
                             data.integrations.filter(
                               (i) =>
-                                i.enabled && ['xorpay', 'gmpay', epayVersion].includes(i.provider),
+                                i.enabled &&
+                                [
+                                  'xorpay',
+                                  data.settings.cryptoProvider ?? 'gmpay',
+                                  epayVersion,
+                                ].includes(i.provider),
                             ).length
                           }
                         </strong>
@@ -1350,6 +1364,21 @@ function AdminContent() {
                         ]}
                       />
                     </Form.Item>
+                    <Form.Item name="cryptoProvider" label="加密货币收款渠道">
+                      <Select
+                        options={[
+                          { value: 'gmpay', label: 'GMPay' },
+                          {
+                            value: 'stapleport',
+                            label:
+                              data?.integrations.find((item) => item.provider === 'stapleport')
+                                ?.public.network === 'sp-testnet'
+                                ? 'Stapleport Collect · Stapleport Testnet · USDSP 测试'
+                                : 'Stapleport Collect · BSC USDT',
+                          },
+                        ]}
+                      />
+                    </Form.Item>
                     <Form.Item name="fiatProvider" label="支付宝 / 微信默认渠道">
                       <Select
                         options={[
@@ -1800,6 +1829,21 @@ function AdminContent() {
                 title="已保存的密钥不会回显"
                 description="留空保留原密钥，填写新值即可替换。"
               />
+              {editIntegration === 'stapleport' && (
+                <Form.Item
+                  name={['public', 'network']}
+                  label="收款网络"
+                  initialValue="bsc"
+                  extra="测试请使用独立商城、网关和密钥。测试币不会充值或发货，商城订单待超时关闭。"
+                >
+                  <Select
+                    options={[
+                      { value: 'bsc', label: 'BNB Smart Chain Mainnet · 56 · USDT 正式' },
+                      { value: 'sp-testnet', label: 'Stapleport Testnet · 78756 · USDSP 测试' },
+                    ]}
+                  />
+                </Form.Item>
+              )}
               {publicFields[editIntegration].map(([key, label, placeholder]) => (
                 <Form.Item
                   key={key}

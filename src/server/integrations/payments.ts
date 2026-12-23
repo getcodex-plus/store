@@ -9,9 +9,16 @@ import {
   safeEqual,
   xorpaySignature,
 } from './signatures'
+import {
+  readStapleportCheckout,
+  stapleportDeadline,
+  StapleportRejected,
+  stapleportType,
+  usdtQuote,
+} from './stapleport'
 import type { Order } from '../../types'
 
-export type Provider = 'xorpay' | 'gmpay' | 'epay_v1' | 'epay_v2'
+export type Provider = 'xorpay' | 'gmpay' | 'stapleport' | 'epay_v1' | 'epay_v2'
 export interface PaymentOrder extends Order {
   provider: Provider | 'balance'
   integrationId?: string | null
@@ -26,6 +33,7 @@ export interface Receipt {
   amount: number
   paid: boolean
   channel?: string
+  collectUntil?: number
 }
 const xorpayMaxExpirySeconds = 1800
 const origin = (value: string) => {
@@ -61,8 +69,8 @@ export async function precheckPaymentGateway(order: PaymentOrder) {
   if (order.provider !== 'xorpay') origin(config.url)
   return config
 }
-async function post(url: string, fields: Record<string, string>) {
-  const response = await fetch(url, {
+async function postForm(url: string, fields: Record<string, string>) {
+  return fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(fields),
@@ -70,6 +78,9 @@ async function post(url: string, fields: Record<string, string>) {
     redirect: 'error',
     cache: 'no-store',
   })
+}
+async function post(url: string, fields: Record<string, string>) {
+  const response = await postForm(url, fields)
   if (!response.ok) {
     // Gateways answer business errors with 4xx *and* a JSON body. 10002 (EPUSDT:
     // this order_id already exists) must reach the buyer as "do not pay twice",
@@ -91,6 +102,48 @@ async function post(url: string, fields: Record<string, string>) {
   const body = await response.json()
   return typeof body === 'string' ? JSON.parse(body) : body
 }
+function signedPost(url: string, fields: Record<string, string>, key: string) {
+  return post(url, { ...fields, sign: epayV1Signature(fields, key), sign_type: 'MD5' })
+}
+
+async function createStapleportPayment(
+  order: PaymentOrder,
+  clientIP: string,
+  deadline?: Date,
+  resolvedConfig?: Record<string, string>,
+) {
+  let gateway: string
+  let fields: Record<string, string>
+  try {
+    const config =
+      resolvedConfig ?? (await integration('stapleport', order.integrationId ?? undefined))
+    gateway = origin(config.url)
+    const until = deadline && stapleportDeadline(deadline).getTime()
+    if (until !== undefined && !(until - Date.now() >= 1000))
+      throw new ApiError(409, '报价已过期或即将过期，请勿付款并重新询价')
+    fields = {
+      pid: config.pid,
+      type: stapleportType(config),
+      out_trade_no: order.id,
+      name: order.id,
+      money: usdtQuote(order.externalAmount, config.fenPerUsdt),
+      param: config.id + '.' + order.externalAmount,
+      notify_url: appUrl + '/api/payments/notify/stapleport/collect',
+      clientip: clientIP || '0.0.0.0',
+      sign_type: 'MD5',
+    }
+    if (until !== undefined) fields.collect_until = String(until / 1000)
+    fields.sign = epayV1Signature(fields, config.key)
+  } catch (error) {
+    if (error instanceof ApiError) throw new StapleportRejected(error.status, error.message)
+    throw new StapleportRejected(503, 'Stapleport 配置不可用，请联系管理员')
+  }
+  const response = await postForm(gateway + '/mapi.php', fields).catch(() => {
+    throw new ApiError(502, 'Stapleport 建单结果待核对，请保留原订单并联系支持，不要重复付款')
+  })
+  return readStapleportCheckout(response, gateway)
+}
+
 export async function createPayment(
   order: PaymentOrder,
   clientIP: string,
@@ -98,6 +151,8 @@ export async function createPayment(
   resolvedConfig?: Record<string, string>,
 ) {
   if (order.provider === 'balance') throw new ApiError(409, '余额订单无需创建渠道付款')
+  if (order.provider === 'stapleport')
+    return createStapleportPayment(order, clientIP, paymentExpiresAt, resolvedConfig)
   const config =
     resolvedConfig ?? (await integration(order.provider, order.integrationId ?? undefined))
   const remainingSeconds =
@@ -247,6 +302,27 @@ export function verifyReceipt(
     ? epayV2Verify(fields, config.publicKey)
     : safeEqual(epayV1Signature(fields, config.key), fields.sign || '')
   if (!valid) throw new ApiError(400, '签名无效')
+  if (provider === 'stapleport') {
+    const amount = Number(fields.param?.split('.')[1])
+    if (
+      fields.param !== config.id + '.' + amount ||
+      stapleportType(config) !== 'usdt' ||
+      fields.type !== 'usdt' ||
+      fields.trade_status !== 'TRADE_SUCCESS' ||
+      fields.name !== fields.out_trade_no ||
+      !/^o_[a-f0-9]{30}$/.test(fields.out_trade_no) ||
+      !/^[a-f0-9]{32}$/.test(fields.trade_no) ||
+      fields.money !== usdtQuote(amount, config.fenPerUsdt)
+    )
+      throw new ApiError(400, 'Stapleport 付款信息不匹配')
+    return {
+      orderId: fields.out_trade_no,
+      transactionId: fields.trade_no,
+      amount,
+      paid: true,
+      channel: 'crypto',
+    }
+  }
   return {
     orderId: fields.out_trade_no,
     transactionId: fields.trade_no,
@@ -255,6 +331,41 @@ export function verifyReceipt(
     channel: fields.type === 'wxpay' ? 'wechat' : fields.type,
   }
 }
+export async function confirmStapleportReceipt(
+  fields: Record<string, string>,
+  config: Record<string, string>,
+) {
+  if (stapleportType(config) !== 'usdt') throw new ApiError(400, '测试订单不入账')
+  const order = await signedPost(
+    origin(config.url) + '/api.php',
+    {
+      act: 'order',
+      pid: config.pid,
+      trade_no: fields.trade_no,
+      out_trade_no: fields.out_trade_no,
+    },
+    config.key,
+  )
+  if (
+    order?.code !== 1 ||
+    order.status !== 1 ||
+    order.collect_status !== 'paid' ||
+    order.network !== 'bsc' ||
+    order.currency !== 'USDT' ||
+    order.type !== 'usdt' ||
+    order.pid !== Number(config.pid) ||
+    order.trade_no !== fields.trade_no ||
+    order.out_trade_no !== fields.out_trade_no ||
+    order.name !== fields.name ||
+    order.param !== fields.param ||
+    order.money !== fields.money ||
+    (order.collect_until !== undefined &&
+      (!Number.isSafeInteger(order.collect_until) || order.collect_until <= 0))
+  )
+    throw new ApiError(502, 'Stapleport 查单未确认付款')
+  return order.collect_until as number | undefined
+}
+
 export type GmpayVerdict = 'credited' | 'unreachable' | 'mismatch' | 'manual'
 export interface GmpayCheck {
   verdict: GmpayVerdict

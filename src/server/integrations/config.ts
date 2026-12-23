@@ -79,6 +79,7 @@ export function validatePaymentGatewayUrl(rawUrl: string, status = 400): string 
 export const providers = [
   'xorpay',
   'gmpay',
+  'stapleport',
   'epay_v1',
   'epay_v2',
   'smtp',
@@ -98,6 +99,7 @@ export interface IntegrationView {
 const publicKeys: Record<IntegrationKind, string[]> = {
   xorpay: ['appId'],
   gmpay: ['url', 'pid'],
+  stapleport: ['url', 'pid', 'fenPerUsdt', 'network'],
   epay_v1: ['url', 'pid'],
   epay_v2: ['url', 'pid'],
   smtp: ['host', 'port', 'user', 'from'],
@@ -108,6 +110,7 @@ const publicKeys: Record<IntegrationKind, string[]> = {
 const secretKeys: Record<IntegrationKind, string[]> = {
   xorpay: ['secret'],
   gmpay: ['secret'],
+  stapleport: ['key'],
   epay_v1: ['key'],
   epay_v2: ['privateKey', 'publicKey'],
   smtp: ['password'],
@@ -163,6 +166,11 @@ export async function saveIntegration(input: z.infer<typeof integrationSchema>, 
     const fields = Object.fromEntries(
       publicKeys[input.provider].map((key) => [key, (input.public[key] ?? '').trim()]),
     )
+    if (input.provider === 'stapleport') {
+      if (input.public.network === undefined) fields.network = 'bsc'
+      if (!['bsc', 'sp-testnet'].includes(fields.network))
+        throw new ApiError(400, '请选择有效的收款网络')
+    }
     const secrets: Record<string, string> = previous
       ? JSON.parse(decrypt(previous.secret, `integration:${input.provider}`))
       : {}
@@ -183,6 +191,15 @@ export async function saveIntegration(input: z.infer<typeof integrationSchema>, 
       ].some((value) => !value)
     )
       throw new ApiError(400, '请先填写完整配置再启用')
+    if (input.provider === 'stapleport' && input.enabled) {
+      const url = new URL(fields.url)
+      if (url.protocol !== 'https:' || fields.url.replace(/\/$/, '') !== url.origin)
+        throw new ApiError(400, '请填写专用网关的 HTTPS 根地址')
+      if (!/^[1-9]\d{0,11}$/.test(fields.pid) || !/^[!-~]{32,128}$/.test(secrets.key))
+        throw new ApiError(400, '请核对网关 PID 和密钥格式')
+      if (!/^[1-9]\d{0,5}$/.test(fields.fenPerUsdt))
+        throw new ApiError(400, '每单位对应人民币分须为 1 至 999999 的整数')
+    }
     await client.integration.updateMany({
       where: { provider: input.provider, active: true },
       data: { active: false },

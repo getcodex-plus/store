@@ -55,6 +55,11 @@ import {
 import { products, saleProduct } from './catalog'
 import { snapshotSchema } from './quotes'
 import { createPayment, refundXorpay, type Receipt } from './integrations/payments'
+import {
+  reviewStapleportQuote,
+  stapleportDeadline,
+  StapleportRejected,
+} from './integrations/stapleport'
 import { refundInputSchema, refundReviewDelayMs } from '../refunds'
 import type { Order as OrderRecord, Quote as QuoteRecord } from '../generated/prisma/client'
 import { money, parseSession } from '../lib'
@@ -161,7 +166,7 @@ export async function newOrder(
     throw new ApiError(400, '不能用余额给余额充值')
   const provider =
     input.channel === 'crypto'
-      ? 'gmpay'
+      ? (conf.cryptoProvider ?? 'gmpay')
       : input.channel === 'balance'
         ? 'balance'
         : conf.fiatProvider
@@ -303,10 +308,17 @@ export async function newOrder(
     const externalAmount = amount - balanceAmount
     if (externalAmount > 0 && input.channel !== 'balance' && !conf[input.channel])
       throw new ApiError(409, '此支付方式暂未开放')
-    const revision =
+    const paymentConfig =
       demo || externalAmount === 0 || provider === 'balance'
         ? null
-        : (await integration(provider, undefined, client)).id
+        : await integration(provider, undefined, client)
+    if (
+      provider === 'stapleport' &&
+      paymentConfig?.network === 'sp-testnet' &&
+      (balanceAmount || reservedCoupon)
+    )
+      throw new ApiError(409, '测试支付不能使用余额或优惠码')
+    const revision = paymentConfig?.id ?? null
     const limitError = paymentLimitError(conf, input.channel, externalAmount)
     if (limitError) throw new ApiError(409, limitError)
     const buyerKey = quoteRecord ? hash(`buyer:${quoteRecord.email.toLowerCase()}`) : null
@@ -485,6 +497,12 @@ async function findAccessibleOrder(user: User | null, browser: string, orderId: 
 export async function accessibleOrder(user: User | null, browser: string, orderId: string) {
   return paymentOrderView(await findAccessibleOrder(user, browser, orderId))
 }
+function paymentDeadline(record: Awaited<ReturnType<typeof findAccessibleOrder>>) {
+  if (demo || !record.quote) return
+  return record.provider === 'stapleport'
+    ? stapleportDeadline(record.quote.expiresAt)
+    : record.quote.expiresAt
+}
 export async function buyerOrder(user: User | null, browser: string, orderId: string) {
   const record = await findAccessibleOrder(user, browser, orderId)
   return {
@@ -492,9 +510,15 @@ export async function buyerOrder(user: User | null, browser: string, orderId: st
     paymentAttempted: record.paymentAttempted,
     paymentExpiresAt:
       !demo && record.status === 'unpaid' && record.quote?.upstreamQuoteId
-        ? record.quote.expiresAt.toISOString()
+        ? paymentDeadline(record)?.toISOString()
         : undefined,
   }
+}
+async function releaseUnpaidOrder(client: DbClient, order: OrderRecord) {
+  if (order.balanceAmount > 0)
+    await walletChange(client, order.userId!, order.balanceAmount, 'refund', order.id)
+  await client.order.update({ where: { id: order.id }, data: { status: 'cancelled' } })
+  await releaseCouponOrder(client, order.id)
 }
 export async function cancelOrder(user: User | null, browser: string, orderId: string) {
   return transaction(async (client) => {
@@ -510,10 +534,7 @@ export async function cancelOrder(user: User | null, browser: string, orderId: s
     if (order.status === 'cancelled') return { cancelled: true }
     if (order.status !== 'unpaid' || order.paymentAttempted)
       throw new ApiError(409, '支付已发起或订单已付款，请联系支持核对后处理，不能直接取消')
-    if (order.balanceAmount > 0)
-      await walletChange(client, order.userId!, order.balanceAmount, 'refund', order.id)
-    await client.order.update({ where: { id: order.id }, data: { status: 'cancelled' } })
-    await releaseCouponOrder(client, order.id)
+    await releaseUnpaidOrder(client, record)
     return { cancelled: true }
   })
 }
@@ -527,7 +548,7 @@ export async function paymentInfo(
   const order = paymentOrderView(record)
   if (order.status === 'cancelled') throw new ApiError(409, '订单已取消')
   if (order.status !== 'unpaid') return { paid: true }
-  const deadline = !demo ? record.quote?.expiresAt : undefined
+  const deadline = paymentDeadline(record)
   if (!demo && order.quoteId) {
     if (
       !record.quote?.upstreamQuoteId ||
@@ -544,16 +565,53 @@ export async function paymentInfo(
   }
   if (demo && order.paymentAttempted) return { demo: true }
   if (order.paymentUrl) return { paymentUrl: order.paymentUrl }
-  const claimed = await db.order.updateMany({
-    where: { id: order.id, paymentAttempted: false, status: 'unpaid' },
-    data: { paymentAttempted: true },
-  })
-  if (!claimed.count)
-    throw new ApiError(409, '支付单正在创建或结果待核对，请保留原订单并联系支持，不要重复付款')
-  await confirmCouponOrderPaid(db, order.id)
+  const claim = async (client: DbClient) => {
+    const claimed = await client.order.updateMany({
+      where: { id: order.id, paymentAttempted: false, status: 'unpaid' },
+      data: { paymentAttempted: true },
+    })
+    if (!claimed.count)
+      throw new ApiError(409, '支付单正在创建或结果待核对，请保留原订单并联系支持，不要重复付款')
+    await confirmCouponOrderPaid(client, order.id)
+  }
+  if (order.provider === 'stapleport') await transaction(claim)
+  else await claim(db)
   if (demo) return { demo: true }
-  const payment = await createPayment(order, clientIP, deadline)
-  await savePaymentLocation(order.id, payment.paymentId, payment.paymentUrl)
+  const payment = await createPayment(order, clientIP, deadline).catch(async (error) => {
+    if (order.provider !== 'stapleport' || !(error instanceof StapleportRejected)) throw error
+    const cancelled = await transaction(async (client) => {
+      await lockRow(client, 'orders', order.id)
+      const current = await client.order.findUnique({ where: { id: order.id } })
+      if (
+        !current ||
+        current.status !== 'unpaid' ||
+        current.provider !== 'stapleport' ||
+        current.integrationId !== record.integrationId ||
+        !current.paymentAttempted ||
+        current.paymentId ||
+        current.paymentUrl
+      )
+        return false
+      await releaseUnpaidOrder(client, current)
+      return true
+    })
+    if (!cancelled) throw new ApiError(409, '订单状态已变更，请在原订单中联系支持核对')
+    throw new ApiError(error.status, error.message + '。订单已取消，已解除余额和优惠码占用')
+  })
+  if (order.provider === 'stapleport') {
+    const saved = await db.order.updateMany({
+      where: {
+        id: order.id,
+        status: 'unpaid',
+        provider: 'stapleport',
+        integrationId: record.integrationId,
+        paymentAttempted: true,
+        OR: [{ paymentId: null }, { paymentId: payment.paymentId }],
+      },
+      data: { paymentId: payment.paymentId, paymentUrl: payment.paymentUrl },
+    })
+    if (!saved.count) throw new ApiError(409, '订单状态已变更，请在原订单中核对，切勿重复付款')
+  } else await savePaymentLocation(order.id, payment.paymentId, payment.paymentUrl)
   if (deadline && deadline.getTime() <= Date.now())
     throw new ApiError(409, '报价已过期，请勿付款；如已支付，请在原订单联系支持')
   return { paymentUrl: payment.paymentUrl }
@@ -604,6 +662,20 @@ export async function acceptPayment(provider: string, revision: string | null, r
         },
       })
     } else {
+      if (
+        provider === 'stapleport' &&
+        !demo &&
+        (await reviewStapleportQuote(
+          client,
+          order.id,
+          record.quoteId,
+          receipt.transactionId,
+          receipt.collectUntil,
+        ))
+      ) {
+        await confirmCouponOrderPaid(client, order.id)
+        return
+      }
       await client.order.update({
         where: { id: order.id },
         data: { status: 'processing', paymentId: receipt.transactionId },
